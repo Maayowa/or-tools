@@ -64,6 +64,7 @@
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/combine_solutions.h"
+#include "ortools/sat/continuous_prober.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/cp_model_lns.h"
@@ -1186,8 +1187,13 @@ class FullProblemSolver : public SubSolver {
     // while waiting for the slower worker to finish.
     if (shared_->SearchIsDone()) return true;
 
-    return stop_at_first_solution_ &&
-           shared_->response->first_solution_solvers_should_stop()->load();
+    if (stop_at_first_solution_ &&
+        shared_->response->first_solution_solvers_should_stop()->load()) {
+      return true;
+    }
+
+    absl::MutexLock mutex_lock(mutex_);
+    return is_done_ && dtime_since_last_sync_ == 0.0;
   }
 
   bool TaskIsAvailable() override {
@@ -1200,6 +1206,7 @@ class FullProblemSolver : public SubSolver {
     if (shared_->SearchIsDone()) return false;
 
     absl::MutexLock mutex_lock(mutex_);
+    if (is_done_ || paused_) return false;
     if (previous_task_is_completed_) {
       if (solving_first_chunk_) return true;
       if (split_in_chunks_) return true;
@@ -1297,8 +1304,19 @@ class FullProblemSolver : public SubSolver {
       const double saved_dtime = time_limit->GetElapsedDeterministicTime();
       SolveLoadedCpModel(shared_->model_proto, &local_model_);
 
+      const auto* prober = local_model_.Get<ContinuousProber>();
+      const bool prober_done = prober != nullptr && prober->IsDone();
+      const bool prober_paused =
+          !prober_done && prober != nullptr && prober->IsPaused();
+
       absl::MutexLock mutex_lock(mutex_);
       previous_task_is_completed_ = true;
+      if (prober_done) {
+        is_done_ = true;
+      } else if (prober_paused) {
+        paused_ = true;
+        paused_snapshot_ = CaptureSharedStateSnapshot();
+      }
       dtime_since_last_sync_ +=
           time_limit->GetElapsedDeterministicTime() - saved_dtime;
     };
@@ -1312,9 +1330,39 @@ class FullProblemSolver : public SubSolver {
     AddTaskDeterministicDuration(dtime_since_last_sync_);
     shared_->time_limit->AdvanceDeterministicTime(dtime_since_last_sync_);
     dtime_since_last_sync_ = 0.0;
+    if (paused_ && CaptureSharedStateSnapshot() != paused_snapshot_) {
+      paused_ = false;
+      local_model_.Mutable<ContinuousProber>()->Resume();
+    }
   }
 
  private:
+  struct SharedStateSnapshot {
+    IntegerValue obj_lb = kMinIntegerValue;
+    IntegerValue obj_ub = kMaxIntegerValue;
+    int64_t bounds_timestamp = 0;
+    int64_t clauses_version = 0;
+
+    bool operator!=(const SharedStateSnapshot& other) const {
+      return obj_lb != other.obj_lb || obj_ub != other.obj_ub ||
+             bounds_timestamp != other.bounds_timestamp ||
+             clauses_version != other.clauses_version;
+    }
+  };
+
+  SharedStateSnapshot CaptureSharedStateSnapshot() const {
+    return {
+        .obj_lb = shared_->response->GetInnerObjectiveLowerBound(),
+        .obj_ub = shared_->response->GetInnerObjectiveUpperBound(),
+        .bounds_timestamp = shared_->bounds != nullptr
+                                ? shared_->bounds->SynchronizedTimestamp()
+                                : 0,
+        .clauses_version = shared_->clauses != nullptr
+                               ? shared_->clauses->SynchronizedVersion()
+                               : 0,
+    };
+  }
+
   SharedClasses* shared_;
   const bool split_in_chunks_;
   const bool stop_at_first_solution_;
@@ -1327,6 +1375,9 @@ class FullProblemSolver : public SubSolver {
   absl::Mutex mutex_;
   double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
   bool previous_task_is_completed_ ABSL_GUARDED_BY(mutex_) = true;
+  bool is_done_ ABSL_GUARDED_BY(mutex_) = false;
+  bool paused_ ABSL_GUARDED_BY(mutex_) = false;
+  SharedStateSnapshot paused_snapshot_ ABSL_GUARDED_BY(mutex_);
 };
 
 #if defined(ORTOOLS_TARGET_OS_SUPPORTS_THREADS)
@@ -1880,25 +1931,7 @@ class LnsSolver : public SubSolver {
             solution_values.push_back(fixed_values[i]);
           }
         }
-        local_response.mutable_solution()->Assign(solution_values.begin(),
-                                                  solution_values.end());
         CHECK(!lns_fragment.has_floating_point_objective());
-        if (!helper_->ModelProto().has_objective()) {
-          // Some postsolve transformation might "polish" the solution which
-          // might lead to a better objective value. For instance, moving a
-          // free variable to one of its implied bound with best objective.
-          // So we need to recompute it.
-          const CpObjectiveProto& objective = helper_->ModelProto().objective();
-          const double objective_value = ScaleObjectiveValue(
-              objective,
-              ComputeInnerObjective(objective, local_response.solution()));
-          local_response.set_objective_value(objective_value);
-        }
-        if (helper_->ModelProto().has_floating_point_objective()) {
-          local_response.set_objective_value(ComputeFloatObjectiveValue(
-              helper_->ModelProto().floating_point_objective(),
-              local_response.solution()));
-        }
       } else {
         CHECK(local_response.solution().empty());
       }
@@ -1908,7 +1941,7 @@ class LnsSolver : public SubSolver {
 
       bool new_solution = false;
       bool display_lns_info = VLOG_IS_ON(2);
-      if (!local_response.solution().empty()) {
+      if (!solution_values.empty()) {
         // A solution that does not pass our validator indicates a bug. We
         // abort and dump the problematic model to facilitate debugging.
         //
@@ -2378,27 +2411,6 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
     }
   }
 
-  // Add variables shaving if enabled.
-  // TODO(user): Like for feasibility jump, alternate better the variables that
-  // we shave with the parameters that we use, and the time limit effort.
-  int shaving_level = params.variables_shaving_level() >= 0
-                          ? params.variables_shaving_level()
-                          : params.num_workers() / 20;
-  if (shaving_level > 0) {
-    if (shaving_level > 3) shaving_level = 3;
-    const std::string names[] = {"variables_shaving", "variables_shaving_no_lp",
-                                 "variables_shaving_max_lp"};
-    for (int i = 0; i < shaving_level; ++i) {
-      if (name_filter.Keep(names[i])) {
-        const SatParameters& local_params = name_to_params.at(names[i]);
-        ++num_interleaved_subsolver_that_do_not_need_solution;
-        reentrant_interleaved_subsolvers.push_back(
-            std::make_unique<VariablesShavingSolver>(local_params, shared));
-        continue;
-      }
-    }
-  }
-
   // Add rins/rens.
   // This behaves like an LNS, it just constructs starting solutions
   // differently.
@@ -2568,8 +2580,44 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
                 helper, name_filter.LastName()),
             lns_params_routing, lns_params_stalling, helper, shared));
       }
+      if (name_filter.Keep("lns_routing_shaw")) {
+        reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
+            std::make_unique<RoutingShawRelatednessNeighborhoodGenerator>(
+                helper, name_filter.LastName()),
+            lns_params_routing, lns_params_stalling, helper, shared));
+      }
+      if (name_filter.Keep("lns_routing_string")) {
+        reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
+            std::make_unique<RoutingCrossRouteStringNeighborhoodGenerator>(
+                helper, name_filter.LastName()),
+            lns_params_routing, lns_params_stalling, helper, shared));
+      }
     }
-    if (num_routes > 0 || num_circuit > 1) {
+    // A single giant-tour kCircuit with >= 2 fixed-true non-self-loop boundary
+    // arcs splits into multiple vehicle paths in
+    // GetRoutingPathBooleanVariables(), enabling lns_routing_full_path.
+    bool has_splittable_circuit = false;
+    if (num_routes == 0 && num_circuit == 1) {
+      const int ct_index =
+          helper->TypeToConstraints(ConstraintProto::kCircuit)[0];
+      const CircuitConstraintProto& ct =
+          shared->model_proto.constraints(ct_index).circuit();
+      int num_fixed_true_arcs = 0;
+      for (int i = 0; i < ct.literals_size(); ++i) {
+        if (ct.tails(i) == ct.heads(i)) continue;
+        const int literal = ct.literals(i);
+        const auto& dom =
+            shared->model_proto.variables(PositiveRef(literal)).domain();
+        if (dom.size() == 2 && dom.Get(0) == dom.Get(1) &&
+            RefIsPositive(literal) == (dom.Get(0) == 1)) {
+          if (++num_fixed_true_arcs >= 2) {
+            has_splittable_circuit = true;
+            break;
+          }
+        }
+      }
+    }
+    if (num_routes > 0 || num_circuit > 1 || has_splittable_circuit) {
       if (name_filter.Keep("lns_routing_full_path")) {
         reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
             std::make_unique<RoutingFullPathNeighborhoodGenerator>(

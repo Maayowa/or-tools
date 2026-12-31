@@ -30,6 +30,7 @@
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/sat/2d_orthogonal_packing_testing.h"
+#include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/cumulative.h"
 #include "ortools/sat/diffn_util.h"
@@ -811,6 +812,174 @@ TEST(CumulativeDualFeasibleEnergyConstraintTest, NegativeStartMinNoOverflow) {
   const CpSolverResponse response = SolveCpModel(model_proto, &model);
   EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
   EXPECT_EQ(response.solution(1), 0);
+}
+
+TEST(CumulativeDualFeasibleEnergyConstraintTest,
+     FeasibleCumulativeWithLargeCapacityDoesNotReportInfeasible) {
+  constexpr int kNumTasks = 7;
+  constexpr int kCap = 65535;
+  const std::vector<int> d_hi = {37000, 37000, 37000, 17000,
+                                 17000, 17000, 17000};
+  const std::vector<int> d_lo = {18500, 18500, 18500, 8500, 8500, 8500, 8500};
+
+  CpModelProto model_proto;
+  // Variable 0: Boolean b.
+  auto* b = model_proto.add_variables();
+  b->add_domain(0);
+  b->add_domain(1);
+
+  auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+  cumul->mutable_capacity()->set_offset(kCap);
+
+  for (int i = 0; i < kNumTasks; ++i) {
+    const int s_var = model_proto.variables_size();
+    auto* s = model_proto.add_variables();
+    s->add_domain(0);
+    s->add_domain(2);
+
+    const int d_var = model_proto.variables_size();
+    auto* d = model_proto.add_variables();
+    d->add_domain(d_lo[i]);
+    d->add_domain(d_hi[i]);
+
+    // b => d[i] == d_hi[i].
+    {
+      auto* ct = model_proto.add_constraints();
+      ct->add_enforcement_literal(0);
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(d_var);
+      lin->add_coeffs(1);
+      lin->add_domain(d_hi[i]);
+      lin->add_domain(d_hi[i]);
+    }
+    // !b => d[i] == d_lo[i].
+    {
+      auto* ct = model_proto.add_constraints();
+      ct->add_enforcement_literal(-1);
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(d_var);
+      lin->add_coeffs(1);
+      lin->add_domain(d_lo[i]);
+      lin->add_domain(d_lo[i]);
+    }
+
+    const int interval_idx = model_proto.constraints_size();
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(s_var);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(s_var);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+
+    cumul->add_intervals(interval_idx);
+    auto* demand = cumul->add_demands();
+    demand->add_vars(d_var);
+    demand->add_coeffs(1);
+  }
+
+  // Maximize b.
+  auto* obj = model_proto.mutable_objective();
+  obj->add_vars(0);
+  obj->add_coeffs(-1);
+  obj->set_scaling_factor(-1.0);
+
+  for (const std::string& subsolver : {"reduced_costs", "lb_tree_search"}) {
+    SCOPED_TRACE(subsolver);
+    Model model;
+    SatParameters* params = model.GetOrCreate<SatParameters>();
+    params->set_num_workers(1);
+    params->add_subsolvers(subsolver);
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0);
+  }
+}
+
+// Regression test for b/600508026
+// (https://github.com/google/or-tools/issues/5855).
+// When DecreaseEnergyMax() pushes an optional task absent because
+// value < EnergyMin(t), it must include AddEnergyMinReason(t); otherwise the
+// learned clause omits the variable duration/demand bounds and unsoundly
+// forbids the task even after backtracking to shorter durations.
+TEST(OverloadCheckerTest, OptionalVariableDurationOptimalObjective) {
+  CpModelProto model_proto;
+  struct TaskSpec {
+    int64_t earliest_start;
+    int64_t longest_duration;
+    int64_t demand;
+    bool mandatory;
+    int64_t value;
+  };
+  const TaskSpec tasks[] = {
+      {0, 2, 1, false, 5},
+      {0, 2, 2, true, 6},
+      {0, 2, 1, false, 2},
+      {1, 1, 1, false, 6},
+  };
+
+  auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+  cumul->mutable_capacity()->set_offset(2);
+  auto* strategy = model_proto.add_search_strategy();
+  strategy->set_variable_selection_strategy(
+      DecisionStrategyProto::CHOOSE_FIRST);
+  strategy->set_domain_reduction_strategy(
+      DecisionStrategyProto::SELECT_MAX_VALUE);
+
+  auto* obj = model_proto.mutable_objective();
+  obj->set_scaling_factor(-1.0);
+
+  for (const TaskSpec& task : tasks) {
+    const int start_var = model_proto.variables_size();
+    auto* start = model_proto.add_variables();
+    start->add_domain(task.earliest_start);
+    start->add_domain(2);
+
+    const int duration_var = model_proto.variables_size();
+    auto* duration = model_proto.add_variables();
+    duration->add_domain(1);
+    duration->add_domain(task.longest_duration);
+
+    const int end_var = model_proto.variables_size();
+    auto* end = model_proto.add_variables();
+    end->add_domain(task.earliest_start);
+    end->add_domain(2);
+
+    const int present_var = model_proto.variables_size();
+    auto* present = model_proto.add_variables();
+    present->add_domain(task.mandatory ? 1 : 0);
+    present->add_domain(1);
+
+    const int interval_idx = model_proto.constraints_size();
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(present_var);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(start_var);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_size()->add_vars(duration_var);
+    interval->mutable_size()->add_coeffs(1);
+    interval->mutable_end()->add_vars(end_var);
+    interval->mutable_end()->add_coeffs(1);
+
+    cumul->add_intervals(interval_idx);
+    cumul->add_demands()->set_offset(task.demand);
+
+    strategy->add_variables(duration_var);
+
+    obj->add_vars(present_var);
+    obj->add_coeffs(-task.value);
+  }
+
+  Model model;
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_search_branching(SatParameters::FIXED_SEARCH);
+  params.set_use_overload_checker_in_cumulative(true);
+  model.Add(NewSatParameters(params));
+
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 17.0);
 }
 
 }  // namespace

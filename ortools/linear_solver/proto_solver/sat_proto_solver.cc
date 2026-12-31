@@ -31,21 +31,18 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
-#include "ortools/glop/parameters.pb.h"
-#include "ortools/glop/preprocessor.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/linear_solver/model_validator.h"
+#include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/linear_solver/proto_solver/preprocessor.h"
 #include "ortools/linear_solver/proto_solver/proto_utils.h"
-#include "ortools/linear_solver/proto_solver/sat_solver_utils.h"
-#include "ortools/lp_data/lp_data.h"
-#include "ortools/lp_data/lp_types.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/lp_utils.h"
+#include "ortools/sat/mip_model.pb.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/sat/parameters_validation.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/tum.h"
@@ -110,6 +107,34 @@ MPSolutionResponse InfeasibleResponse(SolverLogger& logger,
   return response;
 }
 
+std::optional<MPSolutionResponse> HandleMipPresolveStatus(
+    const MipPresolveStatus status, const sat::SatParameters& params,
+    SolverLogger& logger, const std::string& pass_name) {
+  switch (status) {
+    case MipPresolveStatus::kUnchanged:
+    case MipPresolveStatus::kReduced:
+      return std::nullopt;
+    case MipPresolveStatus::kInfeasible:
+      return InfeasibleResponse(
+          logger, absl::StrCat("Problem proven infeasible in ", pass_name));
+    case MipPresolveStatus::kInfeasibleOrUnbounded: {
+      if (params.log_search_progress()) {
+        // This is needed for our benchmark scripts.
+        sat::CpSolverResponse cp_response;
+        cp_response.set_status(sat::CpSolverStatus::UNKNOWN);
+        SOLVER_LOG(&logger, pass_name, ": problem infeasible or unbounded.");
+        LOG(INFO) << CpSolverResponseStats(cp_response);
+      }
+      MPSolutionResponse response;
+      response.set_status(MPSolverResponseStatus::MPSOLVER_UNKNOWN_STATUS);
+      response.set_status_str(absl::StrCat(
+          "Problem proven infeasible or unbounded in ", pass_name));
+      return response;
+    }
+  }
+  LOG(FATAL) << "Unexpected MipPresolveStatus: " << static_cast<int>(status);
+}
+
 MPSolutionResponse InvalidModelResponse(SolverLogger& logger,
                                         std::string message) {
   SOLVER_LOG(&logger, "Invalid model in sat_solve_proto.\n", message);
@@ -169,7 +194,7 @@ MPSolutionResponse TimeLimitResponse(SolverLogger& logger) {
 // conversion failed.
 std::optional<MPSolutionResponse> ConvertComponentsToCpModelProto(
     const sat::SatParameters& params, int num_clamped,
-    const sat::MPModelProtoWrapper& mp_model_wrapper,
+    const sat::MipModelProtoWrapper& mp_model_wrapper,
     std::vector<sat::MipVariableState>* states, sat::CpModelProto* cp_model,
     SolverLogger* logger) {
   const int num_variables = mp_model_wrapper.num_variables();
@@ -400,7 +425,7 @@ std::optional<MPSolutionResponse> ConvertComponentsToCpModelProto(
 
 }  // namespace
 
-std::optional<sat::MPModelProtoWrapper> WrapMPModelOrPopulateResponse(
+std::optional<sat::MipModelProtoWrapper> WrapMPModelOrPopulateResponse(
     LazyMutableCopy<MPModelRequest> request, SolverLogger* logger,
     MPSolutionResponse* response) {
   // Model validation and delta handling.
@@ -431,7 +456,7 @@ std::optional<sat::MPModelProtoWrapper> WrapMPModelOrPopulateResponse(
 
   // We start by some extra validation since our code do not accept any kind
   // of input.
-  if (!sat::MPModelProtoWrapper::CanWrap(*mp_model, logger)) {
+  if (!sat::MipModelProtoWrapper::CanWrap(*mp_model, logger)) {
     *response =
         InvalidModelResponse(*logger, "Extra CP-SAT validation failed.");
     return std::nullopt;
@@ -439,11 +464,31 @@ std::optional<sat::MPModelProtoWrapper> WrapMPModelOrPopulateResponse(
 
   // Note that as we wrap the model, each general constraint get their own
   // new basic linear constraint, so the number of constraint can grow.
-  return sat::MPModelProtoWrapper(std::move(*mp_model), logger);
+  return sat::MipModelProtoWrapper(std::move(*mp_model), logger);
+}
+
+void LogMipStats(const sat::MipModelProtoWrapper& model, SolverLogger* logger) {
+  if (logger == nullptr || !logger->LoggingIsEnabled()) return;
+  int64_t num_non_fixed_vars = 0;
+  for (int v = 0; v < model.num_variables(); ++v) {
+    const sat::MipVariableProto& var = model.variables(v);
+    if (var.lower_bound() < var.upper_bound()) ++num_non_fixed_vars;
+  }
+  int64_t num_enforcements = 0;
+  int64_t num_terms = 0;
+  for (int c = 0; c < model.num_constraints(); ++c) {
+    const sat::EnforcedLinearConstraintProto& ct = model.constraints(c);
+    num_enforcements += ct.enforcement_vars().size();
+    num_terms += ct.vars().size();
+  }
+  SOLVER_LOG(logger, "[MipStats] ", FormatCounter(num_non_fixed_vars),
+             " non-fixed variables, ", FormatCounter(model.num_constraints()),
+             " constraints, ", FormatCounter(num_enforcements),
+             " enforcements, ", FormatCounter(num_terms), " terms.");
 }
 
 MPSolutionResponse SatSolveProtoInternal(
-    sat::MPModelProtoWrapper model, sat::Model* sat_model,
+    sat::MipModelProtoWrapper model, sat::Model* sat_model,
     sat::CpSolverResponse* cp_response,
     std::function<void(const MPSolution&)> solution_callback) {
   SolverLogger* logger = sat_model->GetOrCreate<SolverLogger>();
@@ -452,11 +497,11 @@ MPSolutionResponse SatSolveProtoInternal(
   MPSolutionResponse response;
 
   // To enable solution checking we do need to keep a copy of the input model :(
-  std::optional<sat::MPModelProtoWrapper> copy_for_solution_check;
+  std::optional<sat::MipModelProtoWrapper> copy_for_solution_check;
   if (params.mip_verify_solution()) copy_for_solution_check.emplace(model);
 
   auto mp_model_wrapper =
-      std::make_unique<sat::MPModelProtoWrapper>(std::move(model));
+      std::make_unique<sat::MipModelProtoWrapper>(std::move(model));
   if (params.mip_treat_high_magnitude_bounds_as_infinity()) {
     sat::ChangeLargeBoundsToInfinity(params.mip_max_valid_magnitude(),
                                      mp_model_wrapper.get(), logger);
@@ -465,118 +510,59 @@ MPSolutionResponse SatSolveProtoInternal(
           params, mp_model_wrapper->proto(), logger)) {
     return InvalidModelResponse(*logger, "Extra CP-SAT validation failed.");
   }
+  SOLVER_LOG(logger, "");
+  SOLVER_LOG(logger, "Starting MIP presolve.");
+  LogMipStats(*mp_model_wrapper, logger);
+  if (logger->LoggingIsEnabled()) {
+    sat::DisplayVariableStatistics(
+        sat::InitialVariableStates(*mp_model_wrapper), logger);
+  }
   const bool is_maximize = mp_model_wrapper->is_original_model_maximize();
 
   // This is good to do before any presolve.
-  if (!sat::MakeBoundsOfIntegerVariablesInteger(params, mp_model_wrapper.get(),
-                                                logger)) {
+  if (!sat::MakeBoundsOfIntegerVariablesInteger(
+          params.mip_tight_precision(), mp_model_wrapper.get(), logger)) {
     return InfeasibleResponse(*logger,
                               "An integer variable has an empty domain");
   }
 
-  // Coefficients really close to zero can cause issues.
-  // We remove them right away according to our parameters.
-  RemoveNearZeroTerms(params, mp_model_wrapper.get(), logger);
+  // Coefficients and bounds really close to zero can cause issues.
+  // We snap or remove them right away according to our parameters.
+  sat::SnapNearZeroBounds(params, mp_model_wrapper.get(), logger);
+  sat::RemoveNearZeroObjectiveTerms(params, mp_model_wrapper.get(), logger);
 
-  // NOTE(user): the LP presolvers API is a bit weird and keep a reference to
-  // the given GlopParameters, so we need to make sure it outlive them.
-  const glop::GlopParameters glop_params;
-  std::vector<std::unique_ptr<glop::Preprocessor>> for_postsolve;
-  int old_num_constraints = mp_model_wrapper->num_constraints();
-  if (!params.enumerate_all_solutions() && params.mip_presolve_level() > 0) {
-    double max_pre_glop_tolerance = 0.0;
-    for (int c = 0; c < mp_model_wrapper->num_constraints(); ++c) {
-      const double tol = mp_model_wrapper->constraints(c).tolerance();
-      DCHECK_GE(tol, 0.0);
-      max_pre_glop_tolerance = std::max(max_pre_glop_tolerance, tol);
-    }
-    const glop::ProblemStatus status =
-        ApplyMipPresolveSteps(glop_params, mp_model_wrapper.get(),
-                              &for_postsolve, &old_num_constraints, logger);
-    switch (status) {
-      case glop::ProblemStatus::INIT:
-        // Continue with the solve.
-        break;
-      case glop::ProblemStatus::PRIMAL_INFEASIBLE:
-        return InfeasibleResponse(
-            *logger, "Problem proven infeasible during MIP presolve");
-      case glop::ProblemStatus::INVALID_PROBLEM:
-        return InvalidModelResponse(
-            *logger, "Problem detected invalid during MIP presolve");
-      default:
-        // TODO(user): We put the INFEASIBLE_OR_UNBOUNBED case here since there
-        // is no return status that exactly matches it.
-        if (params.log_search_progress()) {
-          // This is needed for our benchmark scripts.
-          sat::CpSolverResponse cp_response;
-          cp_response.set_status(sat::CpSolverStatus::UNKNOWN);
-          SOLVER_LOG(logger, "MIP presolve: problem infeasible or unbounded.");
-          LOG(INFO) << CpSolverResponseStats(cp_response);
-        }
-        response.set_status(MPSolverResponseStatus::MPSOLVER_UNKNOWN_STATUS);
-        if (status == glop::ProblemStatus::INFEASIBLE_OR_UNBOUNDED) {
-          response.set_status_str(
-              "Problem proven infeasible or unbounded during MIP presolve");
-        }
-        return response;
-    }
-    // `ApplyMipPresolveSteps()` round-trips through `glop::LinearProgram` and
-    // reconstructs `MPModelProtoWrapper`, wiping every constraint's
-    // `tolerance()` to `0.0` whenever it does not return early. Restore the
-    // budget on the non-exact path so downstream steps (such as
-    // `MakeBoundsInteger()`) do not treat Glop-presolved rows as
-    // zero-tolerance. Note that when Glop runs, this can refill budget already
-    // spent before Glop on individual rows and does not account for Glop's own
-    // floating-point shifts.
-    // TODO(user): Remove once Glop presolve is replaced by native passes
-    // that preserve per-constraint tolerance budgets.
-    if (max_pre_glop_tolerance > 0.0) {
-      bool all_tolerances_cleared = true;
-      for (int c = 0; c < mp_model_wrapper->num_constraints(); ++c) {
-        if (mp_model_wrapper->constraints(c).tolerance() > 0.0) {
-          all_tolerances_cleared = false;
-          break;
-        }
-      }
-      if (all_tolerances_cleared) {
-        mp_model_wrapper->SetAllConstraintToleranceBudget(
-            max_pre_glop_tolerance);
-      }
+  // The presolve may use up to 10% of the absolute gap limit in total for its
+  // objective rounding errors, shared by all steps through the accumulated
+  // `objective_max_rounding_error()`. The error actually used is reserved
+  // below.
+  const double presolve_objective_gap = 0.1 * params.absolute_gap_limit();
+  MipPostsolveChain postsolve_chain;
+  if (params.mip_presolve_level() > 0) {
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            ExactPresolve(params, mp_model_wrapper.get(), &postsolve_chain,
+                          presolve_objective_gap, logger),
+            params, *logger, "ExactPresolve()");
+        err.has_value()) {
+      return *std::move(err);
     }
   }
 
-  // Note that the Glop presolve can remove variables, so this must be computed
-  // after it.
-  const int old_num_variables = mp_model_wrapper->num_variables();
-
-  SOLVER_LOG(logger, "");
-  SOLVER_LOG(logger, "Scaling to pure integer problem.");
-
-  if (!MakeBoundsInteger(params.mip_wanted_precision(),
-                         params.mip_tight_precision(), mp_model_wrapper.get(),
-                         logger)) {
+  if (!MakeBoundsInteger(mp_model_wrapper.get(), logger)) {
     return InfeasibleResponse(
         *logger, "Problem proven infeasible in MakeBoundsInteger()");
   }
 
-  DuplicateColumnsPostsolve duplicate_columns_postsolve;
-  std::vector<VariableShiftPostsolve> shift_postsolvers;
-  const auto record_shift_postsolve = [&](VariableShiftPostsolve step) {
-    if (!step.empty()) shift_postsolvers.push_back(std::move(step));
-  };
-  // The presolve may use up to 10% of the absolute gap limit for its objective
-  // rounding errors. The error actually used is reserved below.
-  const double presolve_objective_gap = 0.1 * params.absolute_gap_limit();
   if (params.mip_presolve_level() > 0) {
-    if (!ExactPresolve(params, mp_model_wrapper.get(), logger)) {
-      return InfeasibleResponse(*logger,
-                                "Problem proven infeasible in ExactPresolve()");
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            ExactPresolve(params, mp_model_wrapper.get(), &postsolve_chain,
+                          presolve_objective_gap, logger),
+            params, *logger, "ExactPresolve()");
+        err.has_value()) {
+      return *std::move(err);
     }
-    duplicate_columns_postsolve =
-        MergeExactDuplicateColumns(params, mp_model_wrapper.get(), logger);
-    record_shift_postsolve(ShiftVariableBounds(IntegerShifts(),
-                                               mp_model_wrapper.get(), logger,
-                                               presolve_objective_gap));
+    postsolve_chain.Add(ShiftVariableBounds(IntegerShifts(),
+                                            mp_model_wrapper.get(), logger,
+                                            presolve_objective_gap));
   }
 
   if (time_limit->LimitReached()) {
@@ -586,10 +572,12 @@ MPSolutionResponse SatSolveProtoInternal(
   const int num_variables = mp_model_wrapper->num_variables();
 
   // We need to do that before the automatic detection of integers.
-  RemoveNearZeroTerms(params, mp_model_wrapper.get(), logger);
+  sat::SnapNearZeroBounds(params, mp_model_wrapper.get(), logger);
+  sat::RemoveNearZeroConstraintTerms(mp_model_wrapper.get(), logger);
+  sat::RemoveNearZeroObjectiveTerms(params, mp_model_wrapper.get(), logger);
 
   if (params.mip_presolve_level() > 0) {
-    record_shift_postsolve(ShiftToZeroAndMarkAsIntegerUnusedVariables(
+    postsolve_chain.Add(ShiftToZeroAndMarkAsIntegerUnusedVariables(
         params, presolve_objective_gap, mp_model_wrapper.get(), logger));
     // Note that it is valid to ignore constraint enforcement here and below:
     // for any fixed assignment of the external integer variables, inactive
@@ -612,30 +600,56 @@ MPSolutionResponse SatSolveProtoInternal(
                                 "Failed to convert model into CP-SAT model");
   }
 
-  // Redo a round of propagation after clamping.
+  // Redo a round of trivial-constraint presolve and bound propagation after
+  // clamping (without merging duplicate columns, which could un-clamp summed
+  // variable bounds).
   if (params.mip_presolve_level() > 0) {
-    record_shift_postsolve(ShiftToZeroAndMarkAsIntegerUnusedVariables(
+    postsolve_chain.Add(ShiftToZeroAndMarkAsIntegerUnusedVariables(
         params, presolve_objective_gap, mp_model_wrapper.get(), logger));
-    if (!ExactPresolve(params, mp_model_wrapper.get(), logger)) {
-      return InfeasibleResponse(
-          *logger,
-          "Problem proven infeasible in ExactPresolve() after clamping");
+    const bool allow_dual_reductions =
+        !params.keep_all_feasible_solutions_in_presolve();
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            PresolveTrivialConstraints(mp_model_wrapper.get(), logger,
+                                       allow_dual_reductions),
+            params, *logger, "PresolveTrivialConstraints() after clamping");
+        err.has_value()) {
+      return *std::move(err);
+    }
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            ExactBoundPropagate(params, mp_model_wrapper.get(), logger), params,
+            *logger, "ExactBoundPropagate() after clamping");
+        err.has_value()) {
+      return *std::move(err);
+    }
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            PresolveTrivialConstraints(mp_model_wrapper.get(), logger,
+                                       allow_dual_reductions),
+            params, *logger, "PresolveTrivialConstraints() after clamping");
+        err.has_value()) {
+      return *std::move(err);
     }
   }
 
   // TODO(user): move into ExactPresolve().
   sat::ExtractEnforcementLiterals(params, mp_model_wrapper.get(), logger);
 
-  // The objective offset is always rounded down, so the CP-SAT best bound stays
-  // valid, but the objective of a postsolved solution can exceed the CP-SAT
-  // objective by up to `objective_max_rounding_error()`. We reserve this error
-  // in the absolute gap limit. Note that the objective scaling is +/-1 here.
-  params.set_absolute_gap_limit(std::max(
-      0.0, ExactSumLb(params.absolute_gap_limit(),
-                      -mp_model_wrapper->objective_max_rounding_error())));
+  // The objective offset is rounded down when materialized into CP-SAT, so the
+  // CP-SAT best bound stays valid, but the objective of a postsolved solution
+  // can exceed the CP-SAT objective by up to `objective_max_rounding_error()`
+  // plus the final offset quantization width. We reserve this error in the
+  // absolute gap limit. Note that the objective scaling is +/-1 here.
+  const auto [offset_lb, offset_ub] =
+      mp_model_wrapper->exact_objective_offset().TightBounds();
+  const double total_obj_err = ExactSumUb(
+      mp_model_wrapper->objective_max_rounding_error(), offset_ub - offset_lb);
+  params.set_absolute_gap_limit(
+      std::max(0.0, ExactSumLb(params.absolute_gap_limit(), -total_obj_err)));
 
   // From now on, the model is no longer modified: we convert it component by
   // component and record the per-variable transformations in `states`.
+  SOLVER_LOG(logger, "");
+  SOLVER_LOG(logger, "Scaling to pure integer problem.");
+  LogMipStats(*mp_model_wrapper, logger);
   std::vector<sat::MipVariableState> states =
       sat::InitialVariableStates(*mp_model_wrapper);
   sat::CpModelProto cp_model;
@@ -648,13 +662,18 @@ MPSolutionResponse SatSolveProtoInternal(
   }
   DCHECK_EQ(cp_model.variables().size(), num_variables);
 
-  // Record scaling and shifts introduced during conversion; earlier bound
-  // shifts are inverted in reverse order via `shift_postsolvers`.
+  // Record scaling, shifts, and pre-conversion bounds introduced during
+  // conversion; earlier native presolve steps are inverted in reverse order via
+  // `postsolve_chain`.
   std::vector<double> var_scaling(num_variables);
   std::vector<double> conversion_shifts(num_variables, 0.0);
+  std::vector<double> pre_conversion_lbs(num_variables);
+  std::vector<double> pre_conversion_ubs(num_variables);
   for (int var = 0; var < num_variables; ++var) {
     var_scaling[var] = states[var].scaling;
     conversion_shifts[var] = states[var].shift / var_scaling[var];
+    pre_conversion_lbs[var] = mp_model_wrapper->variables(var).lower_bound();
+    pre_conversion_ubs[var] = mp_model_wrapper->variables(var).upper_bound();
   }
 
   // Copy the hint if there is one.
@@ -686,30 +705,30 @@ MPSolutionResponse SatSolveProtoInternal(
   // Configure model.
   auto post_solve = [&](const sat::CpSolverResponse& sat_response) {
     MPSolution mp_solution;
+    // TODO(user): Recompute the objective on the final postsolved
+    // `primal_values` using the original objective (e.g. via `TightSum`
+    // pessimistic bound) and use it for `mp_solution` and `response` instead of
+    // copying `sat_response.objective_value()`, since postsolve clamping on
+    // `F_out \ F_in` solutions can strictly improve the true objective.
     mp_solution.set_objective_value(sat_response.objective_value());
-    // Postsolve the bound shift and scaling.
-    std::vector<double> primal_values(old_num_variables);
-    for (int v = 0; v < old_num_variables; ++v) {
-      primal_values[v] =
+    // Postsolve the bound shift and scaling. `mp_model_wrapper` was already
+    // freed above to reclaim memory, so we do not re-check presolved-space
+    // feasibility here; these postsolvers rely on the assumption that CP-SAT
+    // solutions map via `var_scaling` and `conversion_shifts` to valid
+    // presolved solutions within the per-constraint tolerance budgets.
+    std::vector<double> primal_values(num_variables);
+    for (int v = 0; v < num_variables; ++v) {
+      double value =
           static_cast<double>(sat_response.solution(v)) / var_scaling[v] +
           conversion_shifts[v];
+      if (pre_conversion_lbs[v] <= pre_conversion_ubs[v]) {
+        value = std::clamp(value, pre_conversion_lbs[v], pre_conversion_ubs[v]);
+      }
+      primal_values[v] = value;
     }
-    for (int i = shift_postsolvers.size(); --i >= 0;) {
-      shift_postsolvers[i].Postsolve(absl::MakeSpan(primal_values));
-    }
-    duplicate_columns_postsolve.Postsolve(absl::MakeSpan(primal_values));
-    glop::SolveStatus solve_status = glop::OptimalSolveStatus();
-    glop::ProblemSolution glop_solution((glop::RowIndex(old_num_constraints)),
-                                        (glop::ColIndex(old_num_variables)));
-    for (int v = 0; v < old_num_variables; ++v) {
-      glop_solution.primal_values[glop::ColIndex(v)] = primal_values[v];
-    }
-    for (int i = for_postsolve.size(); --i >= 0;) {
-      for_postsolve[i]->RecoverSolution(solve_status, &glop_solution);
-    }
-    for (int v = 0; v < glop_solution.primal_values.size(); ++v) {
-      mp_solution.add_variable_value(
-          glop_solution.primal_values[glop::ColIndex(v)]);
+    postsolve_chain.Postsolve(absl::MakeSpan(primal_values));
+    for (const double value : primal_values) {
+      mp_solution.add_variable_value(value);
     }
     return mp_solution;
   };
@@ -755,7 +774,7 @@ MPSolutionResponse SatSolveProtoInternal(
           absl::StrCat(old_prefix, "[MIP solution checker] "));
       CheckerOptions options;
       // Each constraint in `copy_for_solution_check` already carries its
-      // per-constraint tolerance from `MPModelProtoWrapper`.
+      // per-constraint tolerance from `MipModelProtoWrapper`.
       options.logger = logger;
       absl::StatusOr<bool> status_or_verified = SolutionIsFeasible(
           copy_for_solution_check.value(), response.variable_value(), options);
@@ -886,7 +905,7 @@ MPSolutionResponse SatSolveProto(
   }
 
   MPSolutionResponse response;
-  std::optional<sat::MPModelProtoWrapper> model =
+  std::optional<sat::MipModelProtoWrapper> model =
       WrapMPModelOrPopulateResponse(std::move(request), logger, &response);
   if (!model.has_value()) return response;
 

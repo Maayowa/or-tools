@@ -251,28 +251,6 @@ inline void ClearBit64(uint64_t* const bitset, uint64_t pos) {
   bitset[BitOffset64(pos)] &= ~OneBit64(BitPos64(pos));
 }
 
-// Returns the number of bits set in bitset between positions start and end.
-uint64_t BitCountRange64(const uint64_t* bitset, uint64_t start, uint64_t end);
-
-// Returns true if no bits are set in bitset between start and end.
-bool IsEmptyRange64(const uint64_t* bitset, uint64_t start, uint64_t end);
-
-// Returns the first bit set in bitset between start and max_bit.
-int64_t LeastSignificantBitPosition64(const uint64_t* bitset, uint64_t start,
-                                      uint64_t end);
-
-// Returns the last bit set in bitset between min_bit and start.
-int64_t MostSignificantBitPosition64(const uint64_t* bitset, uint64_t start,
-                                     uint64_t end);
-
-// Unsafe versions of the functions above where respectively end and start
-// are supposed to be set.
-int64_t UnsafeLeastSignificantBitPosition64(const uint64_t* bitset,
-                                            uint64_t start, uint64_t end);
-
-int64_t UnsafeMostSignificantBitPosition64(const uint64_t* bitset,
-                                           uint64_t start, uint64_t end);
-
 // A dynamically sized bitset indexed by `IndexType` (an integral or strong
 // index type) and providing an efficient way to iterate over the true
 // positions. It is tuned for maximum speed, bound checking is performed though
@@ -349,16 +327,15 @@ class Bitset64 {
   // Resizes the Bitset64 to the given number of bits. New bits are sets to `0`.
   void resize(int size) { Resize(IndexType(size)); }
   void Resize(IndexType size) {
-    buckets_.resize(GetNumBuckets(size));
-    const bool shrunk = size < size_;
-    size_ = size;
-    if (shrunk) ClearTrailingBits();
+    if (size == size_) return;
+    ResizeSlow(size);
   }
 
   // Resizes the bitset to `size` bits and clears all the bits.
   void ClearAndResize(IndexType size) {
-    size_ = size;
-    buckets_.resize(GetNumBuckets(size));
+    if (size != size_) {
+      ResizeBucketsSlow(size);
+    }
     ClearAll();
   }
 
@@ -514,6 +491,21 @@ class Bitset64 {
     }
   }
 
+  // Splitting ResizeSlow() and ResizeBucketsSlow() out as
+  // ABSL_ATTRIBUTE_NOINLINE helpers which allows inlining Resize() and
+  // ClearAndResize(), offering a fast path when the size does not change.
+  ABSL_ATTRIBUTE_NOINLINE void ResizeSlow(IndexType size) {
+    buckets_.resize(GetNumBuckets(size));
+    const bool shrunk = size < size_;
+    size_ = size;
+    if (shrunk) ClearTrailingBits();
+  }
+
+  ABSL_ATTRIBUTE_NOINLINE void ResizeBucketsSlow(IndexType size) {
+    size_ = size;
+    buckets_.resize(GetNumBuckets(size));
+  }
+
   void ClearTrailingBits() {
     if (const uint32_t bit_pos = BitPos64(Value(size_)); bit_pos != 0) {
       buckets_.back() &= OneBit64(bit_pos) - 1;
@@ -610,16 +602,19 @@ class SparseBitset {
   IntegerType size() const { return bitset_.size(); }
   void ResetAllToFalse() { ClearAndResize(size()); }
   void ClearAndResize(IntegerType size) {
+    if (to_clear_.empty()) {
+      bitset_.Resize(size);
+      return;
+    }
     // As of 19/03/2014, experiments show that this is a reasonable threshold.
     const int kSparseThreshold = 300;
     if (to_clear_.size() * kSparseThreshold < size) {
       for (const IntegerType i : to_clear_) bitset_.ClearBucket(i);
-      to_clear_.clear();
       bitset_.Resize(size);
     } else {
       bitset_.ClearAndResize(size);
-      to_clear_.clear();
     }
+    to_clear_.clear();
   }
   void Resize(IntegerType size) {
     if (size < bitset_.size()) {

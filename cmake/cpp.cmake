@@ -582,7 +582,7 @@ else()
   target_compile_definitions(ortools_proto PUBLIC "OR_PROTO_DLL=")
 endif()
 
-if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
+if((BUILD_CXX_TESTING OR BUILD_PYTHON_TESTING OR BUILD_JAVA_TESTING) AND ORTOOLS_CPP_TEST_PROTOS)
   set(TEST_PROTO_HDRS)
   set(TEST_PROTO_SRCS)
   foreach(PROTO_FILE IN LISTS ORTOOLS_CPP_TEST_PROTOS)
@@ -604,6 +604,9 @@ if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
     list(APPEND TEST_PROTO_SRCS ${PROTO_SRC})
   endforeach()
 
+  # Omit TESTING: `ortools_cxx_library()` gates it on `BUILD_CXX_TESTING`, while
+  # Python and Java tests also link `ortools_test_proto` when
+  # `BUILD_PYTHON_TESTING` or `BUILD_JAVA_TESTING` is ON.
   ortools_cxx_library(
     NAME
       ortools_test_proto
@@ -619,7 +622,6 @@ if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
     LINK_LIBRARIES
       ${PROJECT_NAMESPACE}::ortools_proto
       protobuf::libprotobuf
-    TESTING
     NO_INSTALL
   )
 endif()
@@ -646,125 +648,16 @@ set_target_properties(ortools PROPERTIES
   COMPATIBLE_INTERFACE_STRING ortools_MAJOR_VERSION
 )
 
-# Generate sub library to avoid to have too many symbols
-set(CORE_SRCS)
-foreach(SUBPROJECT IN ITEMS base init port util algorithms graph
-  bop glop ${PDLP_DIR} sat set_cover third_party_solvers lp_data linear_solver
-)
-  add_subdirectory(ortools/${SUBPROJECT})
-  list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_${SUBPROJECT}>)
-endforeach()
+# Keep this include order aligned with the generator's bundle order
+# (core < packing < scheduling < routing < math_opt): non-production targets
+# that depend on multiple bundles are emitted into the last required bundle
+# fragment and expect earlier bundle targets to already be defined.
+include(generated/core)
 
-if(USE_GLPK)
-  add_subdirectory(ortools/third_party_solvers/glpk)
-  list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_glpk>)
-endif()
-
-add_subdirectory(ortools/linear_solver/wrappers)
-list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_wrappers>)
-
-add_subdirectory(ortools/linear_solver/proto_solver)
-list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_proto_solver>)
-
-add_subdirectory(ortools/sat/presolve)
-list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_sat_presolve>)
-
-ortools_cxx_library(
-  NAME
-    ortools_core
-  TYPE
-    SHARED
-  SOURCES
-    ${CORE_SRCS}
-  COMPILE_DEFINITIONS
-    ${OR_TOOLS_COMPILE_DEFINITIONS}
-  COMPILE_OPTIONS
-    ${OR_TOOLS_COMPILE_OPTIONS}
-  LOCAL_COMPILE_DEFINITIONS
-    OR_EXPORT
-  LINK_LIBRARIES
-    ${PROJECT_NAMESPACE}::ortools_proto
-    ${CMAKE_DL_LIBS}
-    ZLIB::ZLIB
-    BZip2::BZip2
-    ${ABSL_DEPS}
-    protobuf::libprotobuf
-    ${RE2_DEPS}
-    ${COINOR_DEPS}
-    ${CPLEX_DEPS}
-    ${GLPK_DEPS}
-    ${HIGHS_DEPS}
-    ${PDLP_DEPS}
-    ${SCIP_DEPS}
-    Threads::Threads
-)
-if(WIN32)
-  target_link_libraries(ortools_core PUBLIC psapi.lib ws2_32.lib)
-endif()
-if(XCODE)
-  file(GENERATE
-    OUTPUT ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp
-    CONTENT "namespace {char* core_version = \"${PROJECT_VERSION}\";}")
-  target_sources(ortools_core PRIVATE
-    ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp)
-endif()
-
-target_link_libraries(ortools INTERFACE ortools_core)
-
-if(BUILD_MATH_OPT)
-  add_subdirectory(ortools/gurobi)
-  add_subdirectory(ortools/math_opt)
-  if(XCODE)
-    file(GENERATE
-      OUTPUT ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/math_opt_version.cpp
-      CONTENT "namespace {char* math_opt_version = \"${PROJECT_VERSION}\";}")
-    target_sources(ortools_math_opt PRIVATE
-      ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/math_opt_version.cpp)
-  endif()
-  target_link_libraries(ortools INTERFACE ortools_math_opt)
-endif()
-
-if(BUILD_PACKING)
-  add_subdirectory(ortools/packing)
-  target_link_libraries(ortools INTERFACE ortools_packing)
-endif()
-
-if(BUILD_ROUTING)
-  add_subdirectory(ortools/constraint_solver)
-  add_subdirectory(ortools/routing)
-  add_subdirectory(ortools/routing/parsers)
-  ortools_cxx_library(
-    NAME
-      ortools_routing
-    TYPE
-      SHARED
-    SOURCES
-      $<TARGET_OBJECTS:ortools_constraint_solver>
-      $<TARGET_OBJECTS:ortools_routing_solver>
-      $<TARGET_OBJECTS:ortools_routing_parsers>
-    COMPILE_DEFINITIONS
-      ${OR_TOOLS_COMPILE_DEFINITIONS}
-    COMPILE_OPTIONS
-      ${OR_TOOLS_COMPILE_OPTIONS}
-    LINK_LIBRARIES
-      ortools::ortools_proto
-      ortools::ortools_core
-  )
-
-  if(XCODE)
-    file(GENERATE
-      OUTPUT ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/routing_version.cpp
-      CONTENT "namespace {char* routing_version = \"${PROJECT_VERSION}\";}")
-    target_sources(ortools_routing PRIVATE
-      ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/routing_version.cpp)
-  endif()
-  target_link_libraries(ortools INTERFACE ortools_routing)
-endif()
-
-if(BUILD_SCHEDULING)
-  add_subdirectory(ortools/scheduling)
-  target_link_libraries(ortools INTERFACE ortools_scheduling)
-endif()
+include(generated/packing)
+include(generated/scheduling)
+include(generated/routing)
+include(generated/math_opt)
 
 ###############
 ## Doc rules ##
@@ -856,7 +749,10 @@ if(USE_COINOR)
   install(
     FILES
     "${PROJECT_SOURCE_DIR}/cmake/FindCbc.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/FindCgl.cmake"
     "${PROJECT_SOURCE_DIR}/cmake/FindClp.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/FindOsi.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/FindCoinUtils.cmake"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}/modules"
     COMPONENT Devel)
 endif()
@@ -899,144 +795,3 @@ install(DIRECTORY ortools/routing/docs/
   FILES_MATCHING
   PATTERN "*.md")
 endif()
-
-##################
-##  C++ Sample  ##
-##################
-# add_cxx_sample()
-# CMake function to generate and build C++ sample.
-# Parameters:
-#  FILE_NAME: the C++ filename
-#  COMPONENT_NAME: name of the ortools/ subdir where the test is located
-#  note: automatically determined if located in ortools/<component>/samples/
-# e.g.:
-# add_cxx_sample(
-#   FILE_NAME
-#     ${PROJECT_SOURCE_DIR}/ortools/foo/sample/bar.cc
-#   COMPONENT_NAME
-#     foo
-# )
-function(add_cxx_sample)
-  set(options "")
-  set(oneValueArgs FILE_NAME COMPONENT_NAME)
-  set(multiValueArgs "")
-  cmake_parse_arguments(SAMPLE
-    "${options}"
-    "${oneValueArgs}"
-    "${multiValueArgs}"
-    ${ARGN}
-  )
-  if(NOT BUILD_CXX_SAMPLES)
-    return()
-  endif()
-
-  if(NOT SAMPLE_FILE_NAME)
-    message(FATAL_ERROR "no FILE_NAME provided")
-  endif()
-  get_filename_component(SAMPLE_NAME ${SAMPLE_FILE_NAME} NAME_WE)
-
-  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...")
-
-  if(NOT SAMPLE_COMPONENT_NAME)
-    # sample is located in ortools/<component_name>/sample/
-    get_filename_component(SAMPLE_DIR ${SAMPLE_FILE_NAME} DIRECTORY)
-    get_filename_component(COMPONENT_DIR ${SAMPLE_DIR} DIRECTORY)
-    get_filename_component(COMPONENT_NAME ${COMPONENT_DIR} NAME)
-  else()
-    set(COMPONENT_NAME ${SAMPLE_COMPONENT_NAME})
-  endif()
-
-  add_executable(${SAMPLE_NAME} ${SAMPLE_FILE_NAME})
-  target_compile_features(${SAMPLE_NAME} PRIVATE cxx_std_17)
-  target_link_libraries(${SAMPLE_NAME} PRIVATE ${PROJECT_NAMESPACE}::ortools)
-
-  include(GNUInstallDirs)
-  if(APPLE)
-    set_target_properties(${SAMPLE_NAME} PROPERTIES INSTALL_RPATH
-      "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
-  elseif(UNIX)
-    cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
-      BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
-      OUTPUT_VARIABLE libdir_relative_path)
-    set_target_properties(${SAMPLE_NAME} PROPERTIES
-      INSTALL_RPATH "$ORIGIN/${libdir_relative_path}")
-  endif()
-  install(TARGETS ${SAMPLE_NAME})
-
-  if(BUILD_CXX_TESTING)
-    add_test(
-      NAME cxx_${COMPONENT_NAME}_${SAMPLE_NAME}
-      COMMAND ${SAMPLE_NAME})
-  endif()
-  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...DONE")
-endfunction()
-
-###################
-##  C++ Example  ##
-###################
-# add_cxx_example()
-# CMake function to generate and build C++ example.
-# Parameters:
-#  FILE_NAME: the C++ filename
-#  COMPONENT_NAME: name of the examples/ subdir where the test is located
-#  note: automatically determined if located in examples/<subdir>/
-# e.g.:
-# add_cxx_example(
-#   FILE_NAME
-#     ${PROJECT_SOURCE_DIR}/example/foo/bar.cc
-#   COMPONENT_NAME
-#     foo
-# )
-function(add_cxx_example)
-  set(options "")
-  set(oneValueArgs FILE_NAME COMPONENT_NAME)
-  set(multiValueArgs "")
-  cmake_parse_arguments(EXAMPLE
-    "${options}"
-    "${oneValueArgs}"
-    "${multiValueArgs}"
-    ${ARGN}
-  )
-  if(NOT BUILD_CXX_EXAMPLES)
-    return()
-  endif()
-
-  if(NOT EXAMPLE_FILE_NAME)
-    message(FATAL_ERROR "no FILE_NAME provided")
-  endif()
-  get_filename_component(EXAMPLE_NAME ${EXAMPLE_FILE_NAME} NAME_WE)
-
-  message(STATUS "Configuring example ${EXAMPLE_FILE_NAME} ...")
-
-  if(NOT EXAMPLE_COMPONENT_NAME)
-    # example is located in examples/<component_name>/
-    get_filename_component(EXAMPLE_DIR ${EXAMPLE_FILE_NAME} DIRECTORY)
-    get_filename_component(COMPONENT_NAME ${EXAMPLE_DIR} NAME)
-  else()
-    set(COMPONENT_NAME ${EXAMPLE_COMPONENT_NAME})
-  endif()
-
-  add_executable(${EXAMPLE_NAME} ${EXAMPLE_FILE_NAME})
-  target_compile_features(${EXAMPLE_NAME} PRIVATE cxx_std_17)
-  target_link_libraries(${EXAMPLE_NAME} PRIVATE ${PROJECT_NAMESPACE}::ortools)
-
-  include(GNUInstallDirs)
-  if(APPLE)
-    set_target_properties(${EXAMPLE_NAME} PROPERTIES INSTALL_RPATH
-      "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
-  elseif(UNIX)
-    cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
-      BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
-      OUTPUT_VARIABLE libdir_relative_path)
-    set_target_properties(${EXAMPLE_NAME} PROPERTIES
-      INSTALL_RPATH "$ORIGIN/${libdir_relative_path}")
-  endif()
-  install(TARGETS ${EXAMPLE_NAME})
-
-  if(BUILD_CXX_TESTING)
-    add_test(
-      NAME cxx_${COMPONENT_NAME}_${EXAMPLE_NAME}
-      COMMAND ${EXAMPLE_NAME})
-  endif()
-  message(STATUS "Configuring example ${EXAMPLE_FILE_NAME} ...DONE")
-endfunction()

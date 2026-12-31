@@ -111,11 +111,20 @@ struct DisjunctiveTask {
 // It is indexed, that is it is aware of its position in a reference array.
 struct CumulativeTask {
   CumulativeTask(IntervalVar* interval_, int64_t demand_)
-      : interval(interval_), demand(demand_), index(-1) {}
+      : CumulativeTask(interval_, interval_, demand_) {}
+
+  CumulativeTask(IntervalVar* interval_, IntervalVar* original_interval_,
+                 int64_t demand_)
+      : interval(interval_),
+        original_interval(original_interval_),
+        demand(demand_),
+        index(-1) {}
 
   int64_t EnergyMin() const { return interval->DurationMin() * demand; }
 
   int64_t DemandMin() const { return demand; }
+
+  void SetUnperformed() const { original_interval->SetPerformed(false); }
 
   void WhenAnything(Demon* demon) { interval->WhenAnything(demon); }
 
@@ -125,6 +134,7 @@ struct CumulativeTask {
   }
 
   IntervalVar* interval;
+  IntervalVar* original_interval;
   int64_t demand;
   int index;
 };
@@ -137,11 +147,20 @@ struct CumulativeTask {
 // that is it is aware of its position in a reference array.
 struct VariableCumulativeTask {
   VariableCumulativeTask(IntervalVar* interval_, IntVar* demand_)
-      : interval(interval_), demand(demand_), index(-1) {}
+      : VariableCumulativeTask(interval_, interval_, demand_) {}
+
+  VariableCumulativeTask(IntervalVar* interval_,
+                         IntervalVar* original_interval_, IntVar* demand_)
+      : interval(interval_),
+        original_interval(original_interval_),
+        demand(demand_),
+        index(-1) {}
 
   int64_t EnergyMin() const { return interval->DurationMin() * demand->Min(); }
 
   int64_t DemandMin() const { return demand->Min(); }
+
+  void SetUnperformed() const { original_interval->SetPerformed(false); }
 
   void WhenAnything(Demon* demon) {
     interval->WhenAnything(demon);
@@ -154,6 +173,7 @@ struct VariableCumulativeTask {
   }
 
   IntervalVar* const interval;
+  IntervalVar* const original_interval;
   IntVar* const demand;
   int index;
 };
@@ -247,7 +267,8 @@ struct LambdaThetaNode {
   // Constructor for a single cumulative task in the Theta set
   LambdaThetaNode(int64_t capacity, const CumulativeTask& task)
       : energy(task.EnergyMin()),
-        energetic_end_min(CapAdd(capacity * task.interval->StartMin(), energy)),
+        energetic_end_min(
+            CapAdd(CapProd(capacity, task.interval->StartMin()), energy)),
         energy_opt(energy),
         argmax_energy_opt(kNone),
         energetic_end_min_opt(energetic_end_min),
@@ -259,8 +280,8 @@ struct LambdaThetaNode {
         energetic_end_min(kint64min),
         energy_opt(task.EnergyMin()),
         argmax_energy_opt(index),
-        energetic_end_min_opt(capacity * task.interval->StartMin() +
-                              energy_opt),
+        energetic_end_min_opt(
+            CapAdd(CapProd(capacity, task.interval->StartMin()), energy_opt)),
         argmax_energetic_end_min_opt(index) {
     DCHECK_GE(index, 0);
   }
@@ -268,7 +289,8 @@ struct LambdaThetaNode {
   // Constructor for a single cumulative task in the Theta set
   LambdaThetaNode(int64_t capacity, const VariableCumulativeTask& task)
       : energy(task.EnergyMin()),
-        energetic_end_min(CapAdd(capacity * task.interval->StartMin(), energy)),
+        energetic_end_min(
+            CapAdd(CapProd(capacity, task.interval->StartMin()), energy)),
         energy_opt(energy),
         argmax_energy_opt(kNone),
         energetic_end_min_opt(energetic_end_min),
@@ -281,8 +303,8 @@ struct LambdaThetaNode {
         energetic_end_min(kint64min),
         energy_opt(task.EnergyMin()),
         argmax_energy_opt(index),
-        energetic_end_min_opt(capacity * task.interval->StartMin() +
-                              energy_opt),
+        energetic_end_min_opt(
+            CapAdd(CapProd(capacity, task.interval->StartMin()), energy_opt)),
         argmax_energetic_end_min_opt(index) {
     DCHECK_GE(index, 0);
   }
@@ -1447,6 +1469,22 @@ class EdgeFinder : public Constraint {
   void InitPropagation() {
     // Clear the update stack
     start_min_update_.clear();
+    // Any task with positive duration and minimum demand exceeding the maximum
+    // capacity cannot be performed. Repeat if unperforming a task lowers the
+    // capacity upper bound (e.g., due to shared variables).
+    int64_t prev_capacity_max;
+    do {
+      prev_capacity_max = capacity_->Max();
+      if (prev_capacity_max < 0) {
+        solver()->Fail();
+      }
+      for (Task* const task : tasks_) {
+        if (task->interval->DurationMin() > 0 &&
+            task->DemandMin() > prev_capacity_max) {
+          task->SetUnperformed();
+        }
+      }
+    } while (capacity_->Max() < prev_capacity_max);
     // Re_init vectors if has_zero_demand_tasks_ is true
     if (has_zero_demand_tasks_.Value()) {
       by_start_min_.clear();
@@ -1504,19 +1542,20 @@ class EdgeFinder : public Constraint {
     int64_t update = IntervalVar::kMinValidValue;
     for (int i = 0; i < by_end_max_.size(); ++i) {
       Task* const task = by_end_max_[i];
-      if (task->EnergyMin() == 0) continue;
-      const int64_t current_end_max = task->interval->EndMax();
-      dual_capacity_tree_.Insert(task);
-      const int64_t energy_threshold = residual_capacity * current_end_max;
-      const DualCapacityThetaNode& root = dual_capacity_tree_.result();
-      const int64_t res_energetic_end_min = root.residual_energetic_end_min;
-      if (res_energetic_end_min > energy_threshold) {
-        EnvJCComputeDiver diver(energy_threshold);
-        dual_capacity_tree_.DiveInTree(&diver);
-        const int64_t enjv = diver.GetEnvJC(dual_capacity_tree_.result());
-        const int64_t numerator = CapSub(enjv, energy_threshold);
-        const int64_t diff = MathUtil::CeilOfRatio(numerator, demand_min);
-        update = std::max(update, diff);
+      if (task->EnergyMin() > 0) {
+        const int64_t current_end_max = task->interval->EndMax();
+        dual_capacity_tree_.Insert(task);
+        const int64_t energy_threshold = residual_capacity * current_end_max;
+        const DualCapacityThetaNode& root = dual_capacity_tree_.result();
+        const int64_t res_energetic_end_min = root.residual_energetic_end_min;
+        if (res_energetic_end_min > energy_threshold) {
+          EnvJCComputeDiver diver(energy_threshold);
+          dual_capacity_tree_.DiveInTree(&diver);
+          const int64_t enjv = diver.GetEnvJC(dual_capacity_tree_.result());
+          const int64_t numerator = CapSub(enjv, energy_threshold);
+          const int64_t diff = MathUtil::CeilOfRatio(numerator, demand_min);
+          update = std::max(update, diff);
+        }
       }
       updates->SetUpdate(i, update);
     }
@@ -1530,6 +1569,11 @@ class EdgeFinder : public Constraint {
       return task_to_push.interval->StartMin();
     }
     const int64_t demand_min = task_to_push.DemandMin();
+    if (demand_min > capacity_->Max()) {
+      // Task was marked unperformed in InitPropagation() (possibly postponed
+      // while the interval variable is in process); skip computing updates.
+      return task_to_push.interval->StartMin();
+    }
     UpdatesForADemand* const updates = GetOrMakeUpdate(demand_min);
     if (!updates->up_to_date()) {
       ComputeConditionalStartMins(updates, demand_min);
@@ -1718,8 +1762,10 @@ class CumulativeTimeTable : public Constraint {
   ~CumulativeTimeTable() override { gtl::STLDeleteElements(&by_start_min_); }
 
   void InitialPropagate() override {
-    BuildProfile();
+    start_min_update_.clear();
+    const int64_t max_usage = BuildProfile();
     PushTasks();
+    ApplyNewBounds(max_usage);
     // TODO(user): When a task has a fixed part, we could propagate
     // max_demand from its current location.
   }
@@ -1741,8 +1787,10 @@ class CumulativeTimeTable : public Constraint {
   std::string DebugString() const override { return "CumulativeTimeTable"; }
 
  private:
-  // Build the usage profile. Runs in O(n log n).
-  void BuildProfile() {
+  // Build the usage profile and return the peak compulsory usage.
+  // Fails immediately if the peak usage exceeds the maximum capacity.
+  // Runs in O(n log n).
+  int64_t BuildProfile() {
     // Build profile with non unique time
     profile_non_unique_time_.clear();
     for (const Task* const task : by_start_min_) {
@@ -1784,12 +1832,17 @@ class CumulativeTimeTable : public Constraint {
       }
     }
     DCHECK_EQ(0, usage);
-    capacity_->SetMin(max_usage);
+    if (max_usage > capacity_->Max()) {
+      solver()->Fail();
+    }
     // Add a sentinel.
     profile_unique_time_.emplace_back(kint64max, 0);
+    return max_usage;
   }
 
-  // Update the start min for all tasks. Runs in O(n^2) and Omega(n).
+  // Compute new start mins for all tasks without mutating variable domains so
+  // the profile stays consistent throughout the pass.
+  // Runs in O(n^2) and Omega(n).
   void PushTasks() {
     std::sort(by_start_min_.begin(), by_start_min_.end(),
               StartMinLessThan<Task>);
@@ -1818,11 +1871,11 @@ class CumulativeTimeTable : public Constraint {
     // Init
     const IntervalVar* const interval = task->interval;
     const int64_t demand_min = task->DemandMin();
-    if (demand_min == 0) {  // Demand can be null, nothing to propagate.
+    const int64_t duration = interval->DurationMin();
+    if (demand_min == 0 || duration == 0) {
       return;
     }
     const int64_t residual_capacity = CapSub(capacity_->Max(), demand_min);
-    const int64_t duration = task->interval->DurationMin();
     const ProfileDelta& first_prof_delta = profile_unique_time_[profile_index];
 
     int64_t new_start_min = interval->StartMin();
@@ -1873,7 +1926,17 @@ class CumulativeTimeTable : public Constraint {
       }
       usage += profile_unique_time_[profile_index].delta;
     }
-    task->interval->SetStartMin(new_start_min);
+    if (new_start_min > interval->StartMin()) {
+      start_min_update_.push_back(
+          std::make_pair(task->interval, new_start_min));
+    }
+  }
+
+  void ApplyNewBounds(int64_t max_usage) {
+    capacity_->SetMin(max_usage);
+    for (const std::pair<IntervalVar*, int64_t>& update : start_min_update_) {
+      update.first->SetStartMin(update.second);
+    }
   }
 
   typedef std::vector<ProfileDelta> Profile;
@@ -1881,6 +1944,7 @@ class CumulativeTimeTable : public Constraint {
   Profile profile_unique_time_;
   Profile profile_non_unique_time_;
   std::vector<Task*> by_start_min_;
+  std::vector<std::pair<IntervalVar*, int64_t>> start_min_update_;
   IntVar* const capacity_;
 };
 
@@ -2019,8 +2083,8 @@ class CumulativeConstraint : public Constraint {
             mirror ? s->MakeMirrorInterval(original_interval)
                    : original_interval;
         IntervalVar* const relaxed_max = s->MakeIntervalRelaxedMax(interval);
-        useful_tasks->push_back(
-            new CumulativeTask(relaxed_max, original_task.demand));
+        useful_tasks->push_back(new CumulativeTask(
+            relaxed_max, original_interval, original_task.demand));
       }
     }
   }
@@ -2207,8 +2271,8 @@ class VariableDemandCumulativeConstraint : public Constraint {
             mirror ? s->MakeMirrorInterval(original_interval)
                    : original_interval;
         IntervalVar* const relaxed_max = s->MakeIntervalRelaxedMax(interval);
-        useful_tasks->push_back(
-            new VariableCumulativeTask(relaxed_max, original_task.demand));
+        useful_tasks->push_back(new VariableCumulativeTask(
+            relaxed_max, original_interval, original_task.demand));
       }
     }
   }

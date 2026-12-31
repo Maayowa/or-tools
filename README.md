@@ -48,7 +48,7 @@ This software suite is composed of the following components:
 *   [CMakeLists.txt](CMakeLists.txt) Top-level for
     [CMake](https://cmake.org/cmake/help/latest/) based build.
 *   [cmake](cmake) Subsidiary CMake files, CI and build system documentation.
-*   [WORKSPACE](WORKSPACE) Top-level for
+*   [MODULE.bazel](MODULE.bazel) Top-level for
     [Bazel](https://bazel.build/start/bazel-intro) based build.
 *   [bazel](bazel) Subsidiary Bazel files, CI and build system documentation.
 *   [ortools](ortools) Root directory for source code.
@@ -77,7 +77,6 @@ This software suite is composed of the following components:
     *   [contrib](examples/contrib) Examples from the community.
     *   [cpp](examples/cpp) C++ examples.
     *   [dotnet](examples/dotnet) .Net examples.
-    *   [java](examples/java) Java examples.
     *   [python](examples/python) Python examples.
     *   [notebook](examples/notebook) Jupyter/IPython notebooks.
     *   [flatzinc](examples/flatzinc) FlatZinc examples.
@@ -91,15 +90,16 @@ This software suite has been tested under:
 *   Apple macOS Mojave with Xcode 9.x (64-bit);
 *   Microsoft Windows with Visual Studio 2022 (64-bit).
 
-OR-Tools currently provides Bazel and CMake support. (Makefiles are no longer
-available.)
+OR-Tools currently provides Bazel and CMake support. (The legacy Make-based
+build is deprecated; use CMake or Bazel for new builds.)
 
 For installation instructions (both source and binary), please visit
 https://developers.google.com/optimization/introduction/installing.
 
-### Build from source using Make (legacy)
+### Build from source using Make (deprecated / legacy)
 
-We provide a Make based build.<br>Please check the
+The legacy Make-based build is deprecated and retained only for reference;
+please use CMake or Bazel instead.<br>For reference, see the
 [Make build instructions](makefiles/README.md).
 
 ### Build from source using CMake
@@ -133,6 +133,17 @@ The [CONTRIBUTING.md](CONTRIBUTING.md) file contains instructions on how to
 submit the Contributor License Agreement before sending any pull requests (PRs).
 Of course, if you're new to the project, it's usually best to discuss any
 proposals and reach consensus before sending your first PR.
+
+### LLM-generated bug fixes
+
+We prefer not to accept LLM-generated bug-fix pull requests. OR-Tools is
+maintained internally at Google with extensive private test suites, benchmarks,
+and solver invariants that external PRs cannot easily validate, and reviewing
+AI-generated patches creates significant overhead.
+
+Instead, we are very happy to receive **detailed bug reports** as GitHub
+issues—ideally with a minimal, self-contained reproducer and clear expected vs.
+actual behavior. See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 
 ## License
 

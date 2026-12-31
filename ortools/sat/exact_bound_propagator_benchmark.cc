@@ -19,8 +19,9 @@
 #include "absl/types/span.h"
 #include "benchmark/benchmark.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
+#include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/sat/exact_bound_propagator.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/time_limit.h"
 
 namespace operations_research::sat {
@@ -94,7 +95,7 @@ void BM_Propagation(benchmark::State& state) {
       ct2->add_coefficient(1.0);
     }
   }
-  MPModelProtoWrapper wrapper(std::move(model), nullptr);
+  MipModelProtoWrapper wrapper(std::move(model), nullptr);
   const int num_variables = wrapper.num_variables();
   std::vector<double> var_lbs(num_variables);
   std::vector<double> var_ubs(num_variables);
@@ -106,13 +107,12 @@ void BM_Propagation(benchmark::State& state) {
       .enable_dual_reasoning = false,
       .propagation_update_threshold = 0.0,
       .constraint_tolerance = 0.0,
-      .favorable_direction_tightening_limit = 0.0,
       .non_objective_var_tightening_limit = 0.0,
       .max_iterations = 10 * static_cast<uint64_t>(wrapper.num_constraints()),
   };
   TimeLimit time_limit;
   for (auto _ : state) {
-    bool result =
+    MipPresolveStatus result =
         PropagateExactBounds(wrapper, params, absl::MakeSpan(var_lbs),
                              absl::MakeSpan(var_ubs), -kInf, kInf, &time_limit);
     benchmark::DoNotOptimize(result);

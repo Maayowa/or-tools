@@ -1769,6 +1769,20 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
   const int n = proto.exprs_size();
   std::vector<SolutionCrush::StateVar> new_state_vars;
   std::vector<SolutionCrush::TransitionVar> new_transition_vars;
+  auto fix_aux_vars_on_early_exit =
+      [&](FeasibilityStatus status) -> FeasibilityStatus {
+    if (status == kOk && context->params().enumerate_all_solutions()) {
+      for (const auto& state_var : new_state_vars) {
+        if (context->SetLiteralToFalse(state_var.var).unsat()) return kUnsat;
+      }
+      for (const auto& transition_var : new_transition_vars) {
+        if (context->SetLiteralToFalse(transition_var.var).unsat()) {
+          return kUnsat;
+        }
+      }
+    }
+    return status;
+  };
   for (int time = 0; time < n; ++time) {
     if (context->time_limit()->LimitReached()) return kOk;
     // All these vectors have the same size. We will use them to enforce a
@@ -1807,7 +1821,7 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
       const EnforcedStatus expr_status = enforced_domains.IntersectDomainWith(
           proto.exprs(time), Domain(labels.front()), "Infeasible automaton.");
       if (!expr_status.ok()) {
-        return expr_status.feasibility();
+        return fix_aux_vars_on_early_exit(expr_status.feasibility());
       }
 
       // Tricky: when the same variable is used more than once, the propagation
@@ -1819,7 +1833,7 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
           const EnforcedStatus lit_status =
               enforced_domains.SetLiteralToFalse(literal);
           if (!lit_status.ok()) {
-            return lit_status.feasibility();
+            return fix_aux_vars_on_early_exit(lit_status.feasibility());
           }
         }
       }
@@ -1839,7 +1853,7 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
           expr, Domain::FromValues(transitions), "Infeasible automaton.",
           &removed_values);
       if (!status.ok()) {
-        return status.feasibility();
+        return fix_aux_vars_on_early_exit(status.feasibility());
       }
 
       // Fully encode the variable.
@@ -1931,8 +1945,10 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
 
     // Simple encoding. This is enough to properly enforce the constraint, but
     // it propagates less. It creates a lot fewer Booleans though. Note that we
-    // use implicit "exactly one" on the encoding and do not add any extra
-    // exactly one if the simple encoding is used.
+    // add an at_most_one on out_encoding when it has more than 2 states so that
+    // unreached states cannot simultaneously be true (which is required both
+    // for soundness when a variable is reused across steps and to avoid
+    // duplicate solutions under enumerate_all_solutions).
     //
     // We currently decide which encoding to use depending on the number of new
     // literals needed by the "heavy" encoding compared to the number of states
@@ -1978,6 +1994,19 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
               context->GetLiteralRepresentative(encoding.at(labels[i]))));
           bool_or->add_literals(context->GetLiteralRepresentative(
               out_encoding.at(out_states[i])));
+        });
+      }
+
+      if (out_encoding.size() > 2) {
+        std::vector<int> literals;
+        literals.reserve(out_encoding.size());
+        for (const auto& [state, lit] : out_encoding) {
+          literals.push_back(context->GetLiteralRepresentative(lit));
+        }
+        absl::c_sort(literals);
+        context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
+          *new_ct->mutable_at_most_one()->mutable_literals() = {
+              literals.begin(), literals.end()};
         });
       }
 
@@ -2060,6 +2089,41 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
 
   enforced_domains.MaybeAddEnforcedDomainConstraints();
 
+  // Make sure all auxiliary state and transition Booleans are fixed when
+  // enumerating all solutions and the automaton is not enforced.
+  if (context->params().enumerate_all_solutions() &&
+      !ct.enforcement_literal().empty() &&
+      (!new_state_vars.empty() || !new_transition_vars.empty())) {
+    const auto& enforcement_literals = ct.enforcement_literal();
+    int automaton_is_enforced;
+    if (enforcement_literals.size() == 1) {
+      automaton_is_enforced = enforcement_literals[0];
+    } else {
+      automaton_is_enforced = context->NewBoolVar("automaton expansion");
+      context->AddConstraint([&](ConstraintProto* new_ct) {
+        BoolArgumentProto* maintain = new_ct->mutable_bool_or();
+        for (const int e_lit : enforcement_literals) {
+          maintain->add_literals(NegatedRef(e_lit));
+        }
+        maintain->add_literals(automaton_is_enforced);
+      });
+      for (const int e_lit : enforcement_literals) {
+        context->AddImplication(NegatedRef(e_lit),
+                                NegatedRef(automaton_is_enforced));
+      }
+      context->solution_crush().SetVarToConjunction(automaton_is_enforced,
+                                                    enforcement_literals);
+    }
+    for (const auto& state_var : new_state_vars) {
+      context->AddImplication(NegatedRef(automaton_is_enforced),
+                              NegatedRef(state_var.var));
+    }
+    for (const auto& transition_var : new_transition_vars) {
+      context->AddImplication(NegatedRef(automaton_is_enforced),
+                              NegatedRef(transition_var.var));
+    }
+  }
+
   context->solution_crush().SetAutomatonExpandedVars(proto, new_state_vars,
                                                      new_transition_vars);
   if (removed_values) {
@@ -2127,18 +2191,42 @@ void ExpandNegativeTable(int c, PresolveContext* context) {
   const int num_exprs = table.exprs_size();
   DCHECK_GT(num_exprs, 0);
   const int num_original_tuples = table.values_size() / num_exprs;
-  std::vector<std::vector<int64_t>> tuples(num_original_tuples);
-  int count = 0;
-  for (int i = 0; i < num_original_tuples; ++i) {
+  std::vector<int> vars;
+  vars.reserve(num_exprs);
+  for (const LinearExpressionProto& expr : table.exprs()) {
+    vars.push_back(expr.vars(0));
+  }
+
+  // Filter out tuples containing values outside the current variable domains.
+  // Otherwise CompressTuples() could count out-of-domain values toward the
+  // current domain size and falsely compress them into kTableAnyValue.
+  std::vector<std::vector<int64_t>> tuples;
+  tuples.reserve(num_original_tuples);
+  auto cur_tuple_it = table.values().begin();
+  for (int i = 0; i < num_original_tuples; ++i, cur_tuple_it += num_exprs) {
+    bool keep = true;
     for (int j = 0; j < num_exprs; ++j) {
-      tuples[i].push_back(table.values(count++));
+      if (!context->VarCanTakeValue(vars[j], *(cur_tuple_it + j))) {
+        keep = false;
+        break;
+      }
     }
+    if (keep) {
+      tuples.emplace_back(cur_tuple_it, cur_tuple_it + num_exprs);
+    }
+  }
+
+  if (tuples.empty()) {
+    context->UpdateRuleStats("table: empty negated constraint");
+    context->ClearConstraint(c);
+    return;
   }
 
   // Compress tuples.
   std::vector<int64_t> domain_sizes;
-  for (int i = 0; i < num_exprs; ++i) {
-    domain_sizes.push_back(context->DomainOf(table.exprs(i).vars(0)).Size());
+  domain_sizes.reserve(num_exprs);
+  for (const int var : vars) {
+    domain_sizes.push_back(context->DomainOf(var).Size());
   }
   CompressTuples(domain_sizes, &tuples);
 
@@ -2150,8 +2238,7 @@ void ExpandNegativeTable(int c, PresolveContext* context) {
       const int64_t value = tuple[i];
       if (value == kTableAnyValue) continue;
 
-      const int literal =
-          context->GetOrCreateVarValueEncoding(table.exprs(i).vars(0), value);
+      const int literal = context->GetOrCreateVarValueEncoding(vars[i], value);
       clause.push_back(NegatedRef(literal));
     }
 
@@ -3583,6 +3670,7 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
             break;
           }
           if (!context->params().cp_model_presolve() ||
+              context->params().max_presolve_iterations() <= 0 ||
               context->time_limit()->LimitReached() ||
               TableNeedsNormalization(ct, *context)) {
             context->ModifyConstraint(c,

@@ -15,6 +15,7 @@
 #define ORTOOLS_SAT_PRESOLVE_PRESOLVE_CONTEXT_H_
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -68,6 +69,7 @@ constexpr int kAffineRelationConstraint = -2;
 constexpr int kAssumptionsConstraint = -3;
 
 class PresolveContext;
+class SharedResponseManager;
 
 // When storing a reference to a literal, it is important not to forget when
 // reading it back to take its representative. Otherwise, we might introduce
@@ -144,6 +146,7 @@ class LazyConstraintVariableGraph {
 
     if (new_size > old_size) {
       constraint_to_vars_.resize(new_size);
+      constraint_to_type_.resize(new_size, ConstraintProto::CONSTRAINT_NOT_SET);
       constraint_to_linear1_var_.resize(new_size, -1);
       for (int c = old_size; c < new_size; ++c) {
         AddVariableUsage(c);
@@ -172,6 +175,17 @@ class LazyConstraintVariableGraph {
     LazyUpdate();
     return var_to_constraints_[var];
   }
+
+  // Returns the active constraint indices of `type` in strictly increasing
+  // order (after applying the pending lazy graph updates). `type` must not be
+  // `CONSTRAINT_NOT_SET`.
+  //
+  // WARNING: The span is invalidated by any later call that runs a lazy graph
+  // update (`ConstraintsOfType()`, `VarToConstraints()`, `ConstraintToVars()`,
+  // `IntervalUsage()`, ...) after a constraint was added or modified: callers
+  // that modify the model while iterating must copy the span first.
+  absl::Span<const int> ConstraintsOfType(ConstraintProto::ConstraintCase type);
+
   int IntervalUsage(int c) {
     LazyUpdate();
     if (c >= interval_usage_.size()) return 0;
@@ -243,6 +257,9 @@ class LazyConstraintVariableGraph {
   void Reset() {
     to_update_.ClearAndResize(0);
     constraint_to_vars_.clear();
+    constraint_to_type_.clear();
+    for (std::vector<int>& cts : type_to_constraints_) cts.clear();
+    type_constraints_dirty_.fill(false);
     constraint_to_intervals_.clear();
     interval_usage_.clear();
     constraint_to_linear1_var_.clear();
@@ -260,6 +277,9 @@ class LazyConstraintVariableGraph {
   void ResetConstraintIndices() {
     to_update_.ClearAndResize(0);
     constraint_to_vars_.clear();
+    constraint_to_type_.clear();
+    for (std::vector<int>& cts : type_to_constraints_) cts.clear();
+    type_constraints_dirty_.fill(false);
     constraint_to_intervals_.clear();
     interval_usage_.clear();
     constraint_to_linear1_var_.clear();
@@ -303,6 +323,13 @@ class LazyConstraintVariableGraph {
   // Constraints <-> Variables graph.
   std::vector<std::vector<int>> constraint_to_vars_;
   std::vector<absl::flat_hash_set<int>> var_to_constraints_;
+
+  // Active constraint indices grouped by `ConstraintProto::ConstraintCase`.
+  static constexpr int kNumConstraintTypes =
+      static_cast<int>(kLargestConstraintType) + 1;
+  std::vector<ConstraintProto::ConstraintCase> constraint_to_type_;
+  std::array<std::vector<int>, kNumConstraintTypes> type_to_constraints_;
+  std::array<bool, kNumConstraintTypes> type_constraints_dirty_{};
 
   // Number of constraints of the form [lit =>] var in domain.
   std::vector<int> constraint_to_linear1_var_;
@@ -597,11 +624,14 @@ class ObjectiveState {
   void WriteToProto(CpModelProto* working_model, TimeLimit* time_limit) const;
 
   bool AddToOffset(int64_t delta);
-  bool CanAddToOffset(int64_t delta) const {
-    return !AtMinOrMaxInt64(CapAdd(integer_before_offset_, delta));
-  }
+  int64_t IntegerBeforeOffset() const { return integer_before_offset_; }
   bool RestrictDomain(const Domain& domain);
   void DivideByGcd(int64_t gcd);
+
+  // Replaces a fixed-domain objective with a constant objective, removing all
+  // variables from `map_` and `graph` and collapsing the integer scaling factor
+  // to 1.
+  void FixToConstant(LazyConstraintVariableGraph* graph);
 
   void RemoveVariable(int var, LazyConstraintVariableGraph* graph);
   void AddToVariable(int var, int64_t value, const DomainState& domains,
@@ -623,12 +653,15 @@ class ObjectiveState {
 
   // Computes in `*sum_min` and `*sum_max` the objective overflow sums after
   // adding the given deltas to the objective coefficients of the given
-  // (positive) variables. A variable can appear more than once. Returns false
-  // if the resulting objective might not satisfy our overflow preconditions, or
-  // if a coefficient might overflow. Note that this sorts `deltas`.
+  // (positive) variables and `offset_delta` to `integer_before_offset_`. A
+  // variable can appear more than once. Returns false if the resulting
+  // objective might not satisfy our overflow preconditions (including
+  // `CheckOffset` with the updated `integer_before_offset_`), or if a
+  // coefficient or offset might overflow. Note that this sorts `deltas`.
   bool ComputeOverflowSums(const DomainState& domains,
                            std::vector<std::pair<int, int64_t>>* deltas,
-                           int64_t* sum_min, int64_t* sum_max) const;
+                           int64_t offset_delta, int64_t* sum_min,
+                           int64_t* sum_max) const;
 
   // Recomputes `overflow_sum_min_` and `overflow_sum_max_` from `map_` and the
   // current domains.
@@ -665,10 +698,17 @@ class ObjectiveState {
   std::vector<std::pair<int, int64_t>>& tmp_entries() { return tmp_entries_; }
 
  private:
+  int64_t PostsolveValue(int64_t value) const {
+    return (value + integer_before_offset_) * integer_scaling_factor_ +
+           integer_after_offset_;
+  }
+
   mutable bool proto_is_up_to_date_ = false;
   absl::flat_hash_map<int, int64_t> map_;
   // The `sum_min` and `sum_max` computed by `LinearOverflowChecker` for the
-  // terms of `map_` (without the offset, like in `ValidateObjective()`). Since
+  // terms of `map_` (without the offset; the offset is checked separately via
+  // `CheckOffset(integer_before_offset_)`, like in `ValidateObjective()`).
+  // Since
   // they are updated incrementally and domains can only shrink, these are only
   // a lower bound of the actual `sum_min` and an upper bound of the actual
   // `sum_max`. This is enough to make sure that the objective keeps satisfying
@@ -693,19 +733,7 @@ class ObjectiveState {
 class PresolveContext {
  public:
   PresolveContext(Model* model, CpModelProto* cp_model, CpModelProto* mapping,
-                  SolutionCrushProto* solution_crush_proto = nullptr)
-      : mapping_model_(mapping),
-        lrat_proof_handler_(model->Mutable<LratProofHandler>()),
-        logger_(model->GetOrCreate<SolverLogger>()),
-        params_(*model->GetOrCreate<SatParameters>()),
-        time_limit_(model->GetOrCreate<TimeLimit>()),
-        random_(model->GetOrCreate<ModelRandomGenerator>()),
-        working_model_(cp_model),
-        canonicalization_(cp_model->GetArena()),
-        solution_crush_(solution_crush_proto),
-        graph_(cp_model, &solution_crush_, time_limit_),
-        canonical_checker_(domains_.domains_ptr(),
-                           MakeCanonicalCheckerOptions()) {}
+                  SolutionCrushProto* solution_crush_proto = nullptr);
 
   // Helpers to add new variables to the presolved model.
 
@@ -1412,6 +1440,11 @@ class PresolveContext {
   const absl::flat_hash_set<int>& VarToConstraints(int var) const {
     return graph_.VarToConstraints(var);
   }
+  // See `LazyConstraintVariableGraph::ConstraintsOfType()`.
+  absl::Span<const int> ConstraintsOfType(
+      ConstraintProto::ConstraintCase type) const {
+    return graph_.ConstraintsOfType(type);
+  }
   int IntervalUsage(int c) const { return graph_.IntervalUsage(c); }
 
   // Checks if a constraint contains an enforcement literal set to false,
@@ -1487,6 +1520,9 @@ class PresolveContext {
   bool DebugTestHintFeasibility();
 
   LratProofHandler* lrat_proof_handler() const { return lrat_proof_handler_; }
+  SharedResponseManager* shared_response_manager() const {
+    return shared_response_manager_;
+  }
   SolverLogger* logger() const { return logger_; }
   const SatParameters& params() const { return params_; }
   TimeLimit* time_limit() const { return time_limit_; }
@@ -1739,6 +1775,7 @@ class PresolveContext {
   // Used for the LRAT proof of inferred clauses during model copy and, if
   // applicable, during the pure SAT presolve.
   LratProofHandler* const lrat_proof_handler_ = nullptr;
+  SharedResponseManager* const shared_response_manager_ = nullptr;
 
   SolverLogger* logger_;
   const SatParameters& params_;

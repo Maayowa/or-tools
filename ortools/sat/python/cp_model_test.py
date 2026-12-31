@@ -17,6 +17,7 @@ import copy
 import itertools
 import sys
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -2225,6 +2226,89 @@ class CpModelTest(absltest.TestCase):
         )
         _ = z.apply(lambda x: ~x)
 
+    def test_int_var_series_invalid_bounds(self) -> None:
+        index = pd.Index(["a", "b"])
+        for lb, ub, expected_regex in (
+            (5, 3, r"is greater than"),
+            (
+                pd.Series([0, 5], index=index),
+                pd.Series([3, 3], index=index),
+                r"is greater than.*'b'",
+            ),
+            (5, pd.Series([3, 9], index=index), r"is greater than.*'a'"),
+            (pd.Series([0, 5], index=index), 3, r"is greater than.*'b'"),
+        ):
+            model = cp_model.CpModel()
+            with self.assertRaisesRegex(ValueError, expected_regex):
+                model.new_int_var_series(
+                    name="x", index=index, lower_bounds=lb, upper_bounds=ub
+                )
+            self.assertEmpty(model.proto.variables)
+
+    def test_int_var_series_with_duplicate_index(self) -> None:
+        model = cp_model.CpModel()
+        index = pd.Index(["a", "a"])
+        lower = pd.Series([1, 4], index=index)
+        upper = pd.Series([2, 7], index=index)
+        x = model.new_int_var_series("x", index, lower, upper)
+        model.maximize(sum(x))
+        solver = cp_model.CpSolver()
+        self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+        self.assertEqual(solver.values(x).to_list(), [2, 7])
+        self.assertTrue(x.index.equals(index))
+        self.assertNotEqual(x.iloc[0].index, x.iloc[1].index)
+
+    def test_interval_var_series_with_duplicate_index(self) -> None:
+        index = pd.Index(["a", "a"])
+        starts = pd.Series([0, 5], index=index)
+        sizes = pd.Series([2, 3], index=index)
+        ends = pd.Series([2, 8], index=index)
+        for optional in (False, True):
+            for fixed_size in (False, True):
+                with self.subTest(optional=optional, fixed_size=fixed_size):
+                    model = cp_model.CpModel()
+                    if optional:
+                        presences = model.new_bool_var_series("present", index)
+                        model.add(presences.iloc[0] == 1)
+                        model.add(presences.iloc[1] == 0)
+                        if fixed_size:
+                            intervals = (
+                                model.new_optional_fixed_size_interval_var_series(
+                                    "interval", index, starts, sizes, presences
+                                )
+                            )
+                        else:
+                            intervals = model.new_optional_interval_var_series(
+                                "interval", index, starts, sizes, ends, presences
+                            )
+                        self.assertEqual(
+                            intervals.iloc[0].presence_literals(), [presences.iloc[0]]
+                        )
+                        self.assertEqual(
+                            intervals.iloc[1].presence_literals(), [presences.iloc[1]]
+                        )
+                    elif fixed_size:
+                        intervals = model.new_fixed_size_interval_var_series(
+                            "interval", index, starts, sizes
+                        )
+                    else:
+                        intervals = model.new_interval_var_series(
+                            "interval", index, starts, sizes, ends
+                        )
+                    self.assertTrue(intervals.index.equals(index))
+                    model.add_no_overlap(intervals)
+                    solver = cp_model.CpSolver()
+                    self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+                    self.assertEqual(
+                        [solver.value(i.start_expr()) for i in intervals], [0, 5]
+                    )
+                    self.assertEqual(
+                        [solver.value(i.size_expr()) for i in intervals], [2, 3]
+                    )
+                    self.assertEqual(
+                        [solver.value(i.end_expr()) for i in intervals], [2, 8]
+                    )
+
     def test_bool_var_series(self) -> None:
         df = pd.DataFrame([1, -1, 1], columns=["coeffs"])
         model = cp_model.CpModel()
@@ -3097,6 +3181,78 @@ TRFM"""
 
         status = solver.solve(model)
         self.assertEqual(status, cp_model.OPTIMAL)
+
+    def test_deprecated_does_not_reset_warning_filters(self):
+        model = cp_model.CpModel()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('ignore', DeprecationWarning)
+            filters_before = list(warnings.filters)
+            model.NewIntVar(0, 1, 'a')
+            model.NewIntVar(0, 1, 'b')
+            self.assertEmpty(caught)
+            self.assertEqual(warnings.filters, filters_before)
+    def test_proto_repeated_field_bounds_and_negative_index(self):
+        model = cp_model.CpModel()
+        model.new_int_var(0, 5, 'x')
+        d = model.proto.variables[0].domain
+        self.assertEqual(d[-1], 5)
+        self.assertEqual(d[-2], 0)
+        d[-1] = 7
+        self.assertEqual(d[1], 7)
+        with self.assertRaises(IndexError):
+            _ = d[-3]
+        with self.assertRaises(IndexError):
+            _ = d[2]
+        with self.assertRaises(IndexError):
+            d[10] = 99
+        with self.assertRaises(IndexError):
+            d[-3] = 99
+        self.assertEqual(model.proto.variables[-1].name, 'x')
+        with self.assertRaises(IndexError):
+            _ = model.proto.variables[-2]
+    def test_value_raises_when_no_solution_or_out_of_range(self):
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 5, 'x')
+        b = model.new_bool_var('b')
+        model.add(x >= 10)
+        solver = cp_model.CpSolver()
+        self.assertEqual(solver.solve(model), cp_model.INFEASIBLE)
+        with self.assertRaises(IndexError):
+            solver.value(x)
+        with self.assertRaises(IndexError):
+            solver.value(2 * x + 1)
+        with self.assertRaises(IndexError):
+            solver.float_value(0.5 * x)
+        with self.assertRaises(IndexError):
+            solver.boolean_value(b)
+
+        # Variable from a larger model should raise when evaluated on a smaller one.
+        small = cp_model.CpModel()
+        y = small.new_int_var(0, 1, 'y')
+        self.assertEqual(solver.solve(small), cp_model.OPTIMAL)
+        self.assertIn(solver.value(y), (0, 1))
+        with self.assertRaises(IndexError):
+            solver.value(b)
+        with self.assertRaises(IndexError):
+            solver.boolean_value(b)
+        with self.assertRaises(IndexError):
+            solver.float_value(0.5 * b)
+    def test_deep_non_inplace_sum_destruction_no_stack_overflow(self):
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, '') for _ in range(50000)]
+        s = x[0] + x[1]
+        for v in x[2:]:
+            s = s + v
+        ct = model.add(s == 10)
+        self.assertLen(ct.proto.linear.vars, 50000)
+        del s
+
+        # Deep DAG with duplicate children (`s = s + s`) must also tear down
+        # iteratively without overflowing the C++ stack.
+        d = x[0]
+        for _ in range(50000):
+            d = d + d
+        del d
 
 
 if __name__ == "__main__":

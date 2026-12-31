@@ -468,13 +468,10 @@ if(BUILD_SAMPLES)
   foreach(SAMPLES IN ITEMS
       algorithms
       graph
-      glop
       constraint_solver
       routing
       linear_solver
       model_builder
-      ${MATH_OPT_DIR}
-      ${PDLP_DIR}
       sat)
     add_subdirectory(ortools/${SAMPLES}/samples)
   endforeach()

@@ -1028,6 +1028,39 @@ class ModelBuilderErrorsTest(absltest.TestCase):
             model.new_var_series(
                 name="x", index=pd.Index([0]), is_integral=pd.Series([False, True])
             )
+        index = pd.Index(["a", "b"])
+        for lb, ub, is_int, expected_regex in (
+            (
+                pd.Series([0, 5], index=index),
+                pd.Series([3, 3], index=index),
+                True,
+                r"is greater than.*'b'",
+            ),
+            (5, pd.Series([3, 9], index=index), False, r"is greater than.*'a'"),
+            (pd.Series([0, 5], index=index), 3, False, r"is greater than.*'b'"),
+            (
+                pd.Series([0.2, 0.2], index=index),
+                pd.Series([0.8, 2.8], index=index),
+                True,
+                r"is greater than.*'a'",
+            ),
+            (
+                pd.Series([0.2, 0.2], index=index),
+                pd.Series([0.8, 0.8], index=index),
+                pd.Series([False, True], index=index),
+                r"is greater than.*'b'",
+            ),
+        ):
+            model = mb.Model()
+            with self.assertRaisesRegex(ValueError, expected_regex):
+                model.new_var_series(
+                    name="x",
+                    index=index,
+                    lower_bounds=lb,
+                    upper_bounds=ub,
+                    is_integral=is_int,
+                )
+            self.assertEqual(model.num_variables, 0)
 
     def test_add_linear_constraints_errors(self):
         with self.assertRaisesRegex(TypeError, r"Not supported"):
@@ -1134,6 +1167,24 @@ class ModelBuilderVariablesTest(parameterized.TestCase):
         self.assertLen(set(variables), len(index))
         for i in index:
             self.assertEqual(variables[i].name, f"test_variable[{i}]")
+
+    def test_new_var_series_with_duplicate_index(self):
+        model = mb.Model()
+        index = pd.Index(["a", "a"])
+        lower = pd.Series([1.0, 4.5], index=index)
+        upper = pd.Series([2.5, 7.0], index=index)
+        is_integral = pd.Series([True, False], index=index)
+        x = model.new_var_series("x", index, lower, upper, is_integral)
+        self.assertTrue(x.index.equals(index))
+        self.assertNotEqual(x.iloc[0].index, x.iloc[1].index)
+        self.assertEqual([v.lower_bound for v in x], [1.0, 4.5])
+        self.assertEqual([v.upper_bound for v in x], [2.5, 7.0])
+        self.assertEqual([v.is_integral for v in x], [True, False])
+        self.assertEqual([v.name for v in x], ["x[a]", "x[a]"])
+        model.maximize(x.iloc[0] + x.iloc[1])
+        solver = mb.Solver("sat")
+        self.assertEqual(solver.solve(model), mb.SolveStatus.OPTIMAL)
+        self.assertSequenceAlmostEqual(solver.values(x).to_list(), [2.0, 7.0])
 
     @parameterized.product(
         index=_variable_indices, bounds=_bounds, is_integer=_is_integer
@@ -2487,6 +2538,34 @@ class ModelBuilderExamplesTest(absltest.TestCase):
         self.assertEqual(z.index, ct.indicator_variable.index)
         self.assertFalse(ct.indicator_value)
 
+    def test_add_enforced_series_with_duplicate_index(self):
+        model = mb.Model()
+        index = pd.Index(["a", "a"])
+        x = model.new_int_var_series(
+            "x",
+            index,
+            pd.Series([0, 0], index=index),
+            pd.Series([10, 10], index=index),
+        )
+        z = model.new_bool_var_series("z", index)
+        ivalues = pd.Series([True, False], index=index)
+        exprs = pd.Series([x.iloc[0] <= 2, x.iloc[1] <= 3], index=index)
+        cts = model.add_enforced(exprs, z, ivalues, name="enf")
+        self.assertTrue(cts.index.equals(index))
+        self.assertNotEqual(cts.iloc[0].index, cts.iloc[1].index)
+        self.assertEqual(
+            [c.indicator_variable.index for c in cts],
+            [z.iloc[0].index, z.iloc[1].index],
+        )
+        self.assertEqual([c.indicator_value for c in cts], [True, False])
+        self.assertEqual([c.name for c in cts], ["enf[a]", "enf[a]"])
+        model.add(z.iloc[0] == 1)
+        model.add(z.iloc[1] == 1)
+        model.maximize(x.iloc[0] + x.iloc[1])
+        solver = mb.Solver("sat")
+        self.assertEqual(solver.solve(model), mb.SolveStatus.OPTIMAL)
+        self.assertSequenceAlmostEqual(solver.values(x).to_list(), [2.0, 10.0])
+
     def testInPlaceSumModifications(self) -> None:
         model = mb.Model()
         x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
@@ -2757,6 +2836,25 @@ class ModelBuilderExamplesTest(absltest.TestCase):
         s = mb.Solver("sat")
         self.assertEqual(s.solve(m), mb.SolveStatus.OPTIMAL)
         self.assertEqual(s.objective_value, 2.0)
+
+    def testSwitchObjectiveToSingleVariableClearsOffset(self):
+        m = mb.Model()
+        x = m.new_num_var(0.0, 10.0, "x")
+        m.minimize(x + 5.0)
+        self.assertEqual(m.objective_offset, 5.0)
+        m.maximize(x)
+        self.assertEqual(m.objective_offset, 0.0)
+        s = mb.Solver("glop")
+        self.assertEqual(s.solve(m), mb.SolveStatus.OPTIMAL)
+        self.assertEqual(s.objective_value, 10.0)
+
+    def testExportLpInfiniteLowerBoundWithFiniteUpperBound(self):
+        m = mb.Model()
+        x = m.new_num_var(-math.inf, 5.0, 'x')
+        m.add(x >= -20.0)
+        m.minimize(x)
+        lp_str = m.export_to_lp_string()
+        self.assertIn('-inf <= x <= 5', lp_str)
 
 
 if __name__ == "__main__":

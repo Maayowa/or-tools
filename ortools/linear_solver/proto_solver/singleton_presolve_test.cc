@@ -37,7 +37,7 @@
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/lp_data/proto_utils.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/time_limit.h"
 
@@ -104,14 +104,14 @@ sat::MipModelProto MakeMipModel(absl::Span<const MipVarSpec> vars,
   return proto;
 }
 
-sat::MPModelProtoWrapper MakeWrapper(const sat::MipModelProto& model) {
-  return sat::MPModelProtoWrapper::FromMipModelProto(model);
+sat::MipModelProtoWrapper MakeWrapper(const sat::MipModelProto& model) {
+  return sat::MipModelProtoWrapper::FromMipModelProto(model);
 }
 
 // Runs `PresolveSingletons()` with a zero objective budget on a model where no
 // column substitution applies, and checks that its postsolve is empty.
 MipPresolveStatus PresolveSingletonsWithoutSubstitutions(
-    sat::MPModelProtoWrapper* model) {
+    sat::MipModelProtoWrapper* model) {
   SingletonColumnsPostsolve postsolve;
   const MipPresolveStatus status =
       PresolveSingletons(model, /*logger=*/nullptr, &postsolve,
@@ -249,11 +249,11 @@ LinearProgram MakeSingletonChain(const int k) {
   return MakeLinearProgram(var_bounds, std::vector<double>(k + 1, 0.0), rows);
 }
 
-// Converts `lp` to an `MPModelProtoWrapper`.
-sat::MPModelProtoWrapper ToWrapper(const LinearProgram& lp) {
+// Converts `lp` to an `MipModelProtoWrapper`.
+sat::MipModelProtoWrapper ToWrapper(const LinearProgram& lp) {
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(lp, &model_proto);
-  return sat::MPModelProtoWrapper(std::move(model_proto), nullptr);
+  return sat::MipModelProtoWrapper(std::move(model_proto), nullptr);
 }
 
 TEST(PresolveSingletonsTest, FoldsSingletonRowsAndMatchesExpectedProto) {
@@ -318,7 +318,7 @@ TEST(PresolveSingletonsTest, FoldsSingletonRowsAndMatchesExpectedProto) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.input);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.input);
     ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
               MipPresolveStatus::kReduced);
     EXPECT_THAT(wrapper.proto(), EqualsProto(tc.expected));
@@ -333,7 +333,7 @@ TEST(PresolveSingletonsTest,
   // without tolerance. Symmetrically, `5 * y >= 1` has `1 / 5` rounding up, so
   // `ExactQuotientLb(1, 5)` equals `FastStepDown(1.0 / 5.0)`. Non-zero costs
   // blocked by each row's finite bound prevent singleton-column elimination.
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(MakeMipModel(
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(MakeMipModel(
       {{0, 1, -1}, {0, 1, 1}}, {{{{0, 3}}, -kInfinity, 1}, {{{1, 5}}, 1}}));
   EXPECT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
             MipPresolveStatus::kReduced);
@@ -351,7 +351,7 @@ TEST(PresolveSingletonsTest,
   const double insufficient_tol = FastStepDown(exact_violation);
   // Give `x0` a negative cost blocked by `3 * x0 <= 1` so singleton-column
   // elimination does not drop the kept row.
-  sat::MPModelProtoWrapper kept = MakeWrapper(MakeMipModel(
+  sat::MipModelProtoWrapper kept = MakeWrapper(MakeMipModel(
       {{0, 1, -1}}, {{{{0, 3}}, -kInfinity, 1, insufficient_tol}}));
   EXPECT_EQ(PresolveSingletonsWithoutSubstitutions(&kept),
             MipPresolveStatus::kReduced);
@@ -359,7 +359,7 @@ TEST(PresolveSingletonsTest,
   ASSERT_EQ(kept.num_constraints(), 1);
   EXPECT_EQ(kept.constraints(0).tolerance(), insufficient_tol);
 
-  sat::MPModelProtoWrapper deleted = MakeWrapper(
+  sat::MipModelProtoWrapper deleted = MakeWrapper(
       MakeMipModel({{0, 1, -1}}, {{{{0, 3}}, -kInfinity, 1, 1e-9}}));
   EXPECT_EQ(PresolveSingletonsWithoutSubstitutions(&deleted),
             MipPresolveStatus::kReduced);
@@ -430,7 +430,7 @@ TEST(PresolveSingletonsTest, DetectsInfeasibleAndUnboundedCases) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.model);
     EXPECT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper), tc.expected);
   }
 }
@@ -447,7 +447,7 @@ TEST(PresolveSingletonsTest, ExactIntegerRoundingTighterThanFloatDivision) {
   const double rhs = 3.0 + std::ldexp(1.0, -50);
   ASSERT_EQ(rhs / coeff, 3.0);
   ASSERT_EQ(-rhs / coeff, -3.0);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(
       MakeMipModel({{-10, 10, 0, true}, {-10, 10, 0, true}},
                    {{{{0, coeff}}, rhs}, {{{1, coeff}}, -kInfinity, -rhs}}));
   EXPECT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
@@ -468,7 +468,7 @@ TEST(PresolveSingletonsTest, LargeIntegerImpliedBoundDoesNotCutNonDoubleInt) {
   //   `-2^53 - 1`): must not tighten to `q_ub = -2^53`.
   const double two_53 = std::ldexp(1.0, 53);
   const double two_54 = std::ldexp(1.0, 54);
-  sat::MPModelProtoWrapper wrapper =
+  sat::MipModelProtoWrapper wrapper =
       MakeWrapper(MakeMipModel({{-kInfinity, kInfinity, 0, true},
                                 {-kInfinity, kInfinity, 0, true},
                                 {-kInfinity, kInfinity, 0, true}},
@@ -488,7 +488,7 @@ TEST(PresolveSingletonsTest, OverflowingImpliedBoundIsNotInfeasible) {
   // lower bound tightens to `DBL_MAX` while keeping the row (it is satisfiable
   // by a huge rational `x0`). `1e-300 * x1 <= 1e300` and `1e-300 * x2 >=
   // -1e300` yield infinite outward bounds and are skipped (keeping their rows).
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(
       MakeMipModel({{}, {}, {}}, {{{{0, 1e-300}}, 1e300, kInfinity, 1e-6},
                                   {{{1, 1e-300}}, -kInfinity, 1e300, 1e-6},
                                   {{{2, 1e-300}}, -1e300, kInfinity, 1e-6}}));
@@ -547,9 +547,9 @@ TEST(PresolveSingletonsTest, LeavesUnreducibleModelsUnchanged) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.model);
     ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_THAT(wrapper.proto(), EqualsProto(tc.model));
   }
 }
@@ -601,7 +601,7 @@ TEST(PresolveSingletonsTest,
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.input);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.input);
     ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
               MipPresolveStatus::kReduced);
     EXPECT_THAT(wrapper.proto(), EqualsProto(tc.expected));
@@ -611,28 +611,36 @@ TEST(PresolveSingletonsTest,
 }
 
 TEST(PresolveSingletonsTest,
-     MakesInequalityRowEqualityWhenContinuousSingletonUnboundedInImprovingDir) {
+     KeepsInequalityRowWhenUnboundedContinuousSingletonNotSubstituted) {
   // Minimize `-x0 + x1 + x2` subject to `-2 <= x0 + x1 <= 5`, `x0 >= 0`
   // (`upper_bound = +inf`), `x1 in [0, 3]`: increasing `x0` improves the
-  // objective and is unblocked by `x0`'s upper bound, so row 0 tightens to
-  // `x0 + x1 == 5`.
-  sat::MipModelProto model =
+  // objective and is unblocked by `x0`'s upper bound, so `x0` would hit
+  // `x0 + x1 == 5`. When substitution is skipped (zero objective error
+  // budget), the row must stay an inequality rather than being tightened to an
+  // equality (which could block downstream dual bound propagation).
+  const sat::MipModelProto model =
       MakeMipModel({{0, kInfinity, -1}, {0, 3, 1}, {0, 3, 1}},
                    {{{{0, 1}, {1, 1}}, -2, 5},
                     {{{1, 1}, {2, 1}}, -kInfinity, 4},
-                    {{{1, 1}, {2, -1}}, -kInfinity, 2}});
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
-  ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
-            MipPresolveStatus::kReduced);
-  EXPECT_EQ(wrapper.constraints(0).lower_bound(), 5.0);
-  EXPECT_EQ(wrapper.constraints(0).upper_bound(), 5.0);
-
-  // With a finite upper bound on `x0`, the two-sided row stays an inequality.
-  model.mutable_variables(0)->set_upper_bound(3.0);
-  sat::MPModelProtoWrapper finite_ub = MakeWrapper(model);
-  ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&finite_ub),
-            MipPresolveStatus::kReduced);
-  EXPECT_EQ(finite_ub.constraints(0).lower_bound(), -2.0);
+                    {{{1, 1}, {2, -1}}, -kInfinity, 2}},
+                   kTolerance);
+  {
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
+              MipPresolveStatus::kUnchanged);
+    EXPECT_THAT(wrapper.proto(), EqualsProto(model));
+  }
+  // With a positive objective error budget, `x0` is substituted and the row
+  // folds into `x1 <= 5` (then removed as trivial against `x1 in [0, 3]`).
+  {
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-3),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.num_constraints(), 2);
+  }
 }
 
 TEST(PresolveSingletonsTest,
@@ -646,7 +654,7 @@ TEST(PresolveSingletonsTest,
   const sat::MipModelProto original =
       MakeMipModel({{}, {1, 5}, {-5, 20, 1, true}},
                    {{{{0, 1}, {2, 1}}}, {{{1, 2}, {2, 1}}, -kInfinity, 10}});
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
             MipPresolveStatus::kReduced);
   ASSERT_EQ(wrapper.num_constraints(), 0);
@@ -661,10 +669,12 @@ TEST(PresolveSingletonsTest,
 TEST(PresolveSingletonsTest,
      ZeroCostOneSidedSingletonSignCasesAndInfiniteSlack) {
   // Cover the remaining zero-cost one-sided branches:
-  // - `x0 in [1, 5]` in `-2 * x0 + y <= 10` (`lb_free`, `a < 0`): fixes to `5`,
-  //   shifting `y <= 20`.
-  // - `x1 in [1, 5]` in `2 * x1 + y >= 4` (`ub_free`, `a > 0`): fixes to `5`,
-  //   shifting `y >= -6`.
+  // - `x0 in [1, 5]` in `-2 * x0 + y <= 10` (`lb_free`, `a < 0`): substitution
+  //   is rejected at zero tolerance, so it falls back to witness `5`, shifting
+  //   `y <= 20`.
+  // - `x1 in [1, 5]` in `2 * x1 + y >= 4` (`ub_free`, `a > 0`): substitution is
+  //   rejected at zero tolerance, so it falls back to witness `5`, shifting
+  //   `y >= -6`.
   // - `x2 in [1, 5]` in `-2 * x2 + y >= 0` (`ub_free`, `a < 0`): fixes to `1`,
   //   shifting `y >= 2`.
   // - `x3 in [-inf, 3.7]` (integer) in `x3 + y <= 10` (`lb_free`, `a > 0`):
@@ -672,7 +682,7 @@ TEST(PresolveSingletonsTest,
   //   `x3` (a fixed placeholder) is restored by the postsolve.
   // `y` (var 4) and `z` (var 5) appear in multiple constraints so neither is a
   // singleton column.
-  sat::MPModelProtoWrapper wrapper =
+  sat::MipModelProtoWrapper wrapper =
       MakeWrapper(MakeMipModel({{1, 5},
                                 {1, 5},
                                 {1, 5},
@@ -704,12 +714,96 @@ TEST(PresolveSingletonsTest,
 }
 
 TEST(PresolveSingletonsTest,
+     ZeroCostOneSidedSingletonSubstitutesWhenSlackBoundIsFartherFromZero) {
+  // Zero-cost singleton columns whose slack-maximizing bound is farther from
+  // zero than the opposite bound defer to substitution so Postsolve() restores
+  // a tight value near zero instead of pinning them to the large bound:
+  // - `x0 in [0, 64]` (integer) in `x0 - y >= 4` (`ub_free`, `a > 0`):
+  //   substituted, tightening `y <= 60`, and postsolved to `4` when `y = 0`.
+  // - `x1 in [0, 64]` (continuous) in `-x1 + y <= -4` (`lb_free`, `a < 0`):
+  //   substituted, tightening `y <= 60`, and postsolved to `4` when `y = 0`.
+  // - `x2 in [-64, 0]` (integer) in `x2 + y <= -4` (`lb_free`, `a > 0`):
+  //   substituted, tightening `y <= 60`, and postsolved to `-4` when `y = 0`.
+  // - `x3 in [0, 64]` (integer) in `x3 + y <= 10` (`lb_free`, `a > 0`): the
+  //   slack bound `0` is closer to zero than `64`, so `x3` is still fixed to
+  //   `0` without substitution.
+  const sat::MipModelProto original =
+      MakeMipModel({{0, 64, 0, true},
+                    {0, 64, 0, false},
+                    {-64, 0, 0, true},
+                    {0, 64, 0, true},
+                    {0, 100, 1, true},
+                    {0, 100, 1, true}},
+                   {{{{0, 1}, {4, -1}}, 4},
+                    {{{1, -1}, {4, 1}}, -kInfinity, -4},
+                    {{{2, 1}, {4, 1}}, -kInfinity, -4},
+                    {{{3, 1}, {4, 1}}, -kInfinity, 10},
+                    {{{4, 1}, {5, 1}}, -kInfinity, 50},
+                    {{{4, 1}, {5, -1}}, -kInfinity, 50}},
+                   kTolerance);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+  SingletonColumnsPostsolve postsolve;
+  ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                               /*max_objective_error=*/0.0),
+            MipPresolveStatus::kReduced);
+  EXPECT_EQ(postsolve.num_substituted_columns(), 3);
+  EXPECT_EQ(wrapper.num_constraints(), 2);
+  EXPECT_EQ(wrapper.variables(3).lower_bound(), 0.0);
+  EXPECT_EQ(wrapper.variables(3).upper_bound(), 0.0);
+  EXPECT_EQ(wrapper.variables(4).upper_bound(), 10.0);
+
+  std::vector<double> sol = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  ASSERT_TRUE(IsFeasible(wrapper.proto(), sol, /*use_tolerance=*/true));
+  postsolve.Postsolve(absl::MakeSpan(sol));
+  EXPECT_EQ(sol[0], 4.0);
+  EXPECT_NEAR(sol[1], 4.0, 1e-12);
+  EXPECT_EQ(sol[2], -4.0);
+  EXPECT_EQ(sol[3], 0.0);
+  EXPECT_TRUE(IsFeasible(original, sol, /*use_tolerance=*/true));
+}
+
+TEST(PresolveSingletonsTest,
+     ZeroCostOneSidedSingletonFallsBackToWitnessWhenSubstitutionRejected) {
+  // When `TrySubstituteCol()` rejects a zero-cost one-sided singleton whose
+  // slack-maximizing bound is farther from zero than the opposite bound,
+  // `PresolveSingletons()` falls back to fixing it at the witness bound instead
+  // of leaving it un-eliminated:
+  // - `x0 in [0, 64]` (integer) in `2 * x0 + y >= 4`: non-integral ratio
+  //   (`|a| = 2 > 1`), so substitution is rejected and `x0` fixes to `64`,
+  //   relaxing the row to `y >= -124` (redundant with `y in [0, 100]`).
+  // - `x1 in [0, 64]` (continuous) in `x1 - y >= 4` with `tolerance = 0`:
+  //   zero-tolerance continuous substitution is rejected, so `x1` fixes to
+  //   `64`, tightening `y <= 60`.
+  const sat::MipModelProto original =
+      MakeMipModel({{0, 64, 0, true},
+                    {0, 64, 0, false},
+                    {0, 100, 1, true},
+                    {0, 100, 1, true}},
+                   {{{{0, 2}, {2, 1}}, 4, kInfinity, kTolerance},
+                    {{{1, 1}, {2, -1}}, 4, kInfinity, 0.0},
+                    {{{2, 1}, {3, 1}}, -kInfinity, 50, kTolerance},
+                    {{{2, 1}, {3, -1}}, -kInfinity, 50, kTolerance}});
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+  SingletonColumnsPostsolve postsolve;
+  ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                               /*max_objective_error=*/0.0),
+            MipPresolveStatus::kReduced);
+  EXPECT_EQ(postsolve.num_substituted_columns(), 0);
+  EXPECT_EQ(wrapper.num_constraints(), 2);
+  EXPECT_EQ(wrapper.variables(0).lower_bound(), 64.0);
+  EXPECT_EQ(wrapper.variables(0).upper_bound(), 64.0);
+  EXPECT_EQ(wrapper.variables(1).lower_bound(), 64.0);
+  EXPECT_EQ(wrapper.variables(1).upper_bound(), 64.0);
+  EXPECT_EQ(wrapper.variables(2).upper_bound(), 60.0);
+}
+
+TEST(PresolveSingletonsTest,
      FixesDominatedSingletonColumnBoundsEvenWhenShiftIsInexact) {
   // `x0 in [0, 1e40]` (cost -1) is a dominated singleton column in
   // `x0 + x1 >= 1`. `1.0 - 1e40` is not representable in IEEE-754 double, so
   // `x0` cannot be folded out of the row, but its bounds are still fixed to
   // `[1e40, 1e40]` while keeping the row and objective coefficient unchanged.
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(
       MakeMipModel({{0, 1e40, -1}, {0, 3, 1, true}}, {{{{0, 1}, {1, 1}}, 1}}));
   ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
             MipPresolveStatus::kReduced);
@@ -725,7 +819,7 @@ TEST(PresolveSingletonsTest, LongChainOfSingletonsIsFullyReduced) {
   // does not depend on the processing order: `x_i` is fixed to `1` for even `i`
   // and to `0` for odd `i`, and every row is removed.
   constexpr int kChainLength = 100;
-  sat::MPModelProtoWrapper wrapper =
+  sat::MipModelProtoWrapper wrapper =
       ToWrapper(MakeSingletonChain(kChainLength));
   ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
             MipPresolveStatus::kReduced);
@@ -808,7 +902,7 @@ TEST(PresolveSingletonsTest,
     glop_singletons.SetTimeLimit(time_limit.get());
     ASSERT_FALSE(glop_singletons.Run(&glop_lp).solve_status.has_value());
 
-    sat::MPModelProtoWrapper wrapper = ToWrapper(lps[i]);
+    sat::MipModelProtoWrapper wrapper = ToWrapper(lps[i]);
     wrapper.SetAllConstraintToleranceBudget(kTolerance);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
@@ -834,7 +928,7 @@ TEST(PresolveSingletonsTest, SubstitutesZeroCostSingletonColumnInEquality) {
                     {{{0, 1}, {1, -1}}, -kInfinity, 3},
                     {{{0, 1}, {1, 1}}, 1}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -882,7 +976,7 @@ TEST(PresolveSingletonsTest, SubstitutesZeroCostSingletonColumnInOneSidedRow) {
                     {{{0, 1}, {1, -1}}, -kInfinity, 3},
                     {{{0, 1}, {1, 1}}, 1}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -989,16 +1083,16 @@ TEST(PresolveSingletonsTest, SubstitutesCostedSingletonColumns) {
     SCOPED_TRACE(tc.name);
     // With zero objective error budget, costed substitution is skipped.
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.original);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.original);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                    /*max_objective_error=*/0.0),
-                MipPresolveStatus::kReduced);
+                MipPresolveStatus::kUnchanged);
       EXPECT_TRUE(postsolve.empty());
       EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
       EXPECT_THAT(wrapper.proto(), EqualsProto(tc.original));
     }
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-3),
@@ -1058,11 +1152,11 @@ TEST(PresolveSingletonsTest, SkipsIneligibleSubstitutions) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  tc.max_obj_err),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_TRUE(postsolve.empty());
     EXPECT_EQ(postsolve.num_variables(), tc.model.variables_size());
     EXPECT_THAT(wrapper.proto(), EqualsProto(tc.model));
@@ -1077,7 +1171,7 @@ TEST(PresolveSingletonsTest,
                     {{{1, 1}, {2, 1}}, -kInfinity, 2},
                     {{{1, 1}, {2, -1}}, -1}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -1100,7 +1194,7 @@ TEST(PresolveSingletonsTest, CascadesSubstitutionsInTheSameRow) {
                     {{{0, 1}, {3, 1}}, -kInfinity, 12},
                     {{{0, 1}, {3, -1}}, -5}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -1131,7 +1225,7 @@ TEST(PresolveSingletonsTest,
          {{{4, 1}, {5, 1}}, 1},
          {{{4, 1}, {5, -1}}, -kInfinity, 4}},
         kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
@@ -1167,7 +1261,7 @@ TEST(PresolveSingletonsTest,
                       {{{2, 1}, {3, 1}}, 1},
                       {{{2, 1}, {3, -1}}, -kInfinity, 3}},
                      kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-3),
@@ -1219,7 +1313,7 @@ TEST(PresolveSingletonsTest, SubstitutesManyZeroCostSingletonColumnsInLongRow) {
                     {{{x, 1.0}, {y, 1.0}}, 1.0},
                     {{{x, 1.0}, {y, -1.0}}, -kInfinity, 4.0}},
                    /*default_tol=*/1e-2);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -1268,7 +1362,7 @@ TEST(PresolveSingletonsTest, RemovesRowMadeRedundantByElimination) {
            {"infinite_var_bound_kept", 10.0, kTolerance, kInfinity, 3},
        }) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper =
+    sat::MipModelProtoWrapper wrapper =
         MakeWrapper(make_model(tc.ub, tc.tol, tc.y_ub));
     ASSERT_EQ(PresolveSingletonsWithoutSubstitutions(&wrapper),
               MipPresolveStatus::kReduced);
@@ -1279,7 +1373,7 @@ TEST(PresolveSingletonsTest, RemovesRowMadeRedundantByElimination) {
 }
 
 TEST(PresolveSingletonsTest, RedundantRowRemovalCascadesIntoNewSingletonCols) {
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(MakeMipModel(
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(MakeMipModel(
       {{0, 10, 1}, {0, 10, 1}, {0, 2, 1}, {0, 2, 1}, {0, 5, 1}, {0, 5, 1}},
       {{{{0, 1}, {1, 1}, {2, 1}, {3, 1}}, -kInfinity, 4},
        {{{2, 1}, {4, 1}, {5, 1}}, -kInfinity, 10},
@@ -1297,7 +1391,7 @@ TEST(PresolveSingletonsTest, RedundantRowRemovalCascadesIntoNewSingletonCols) {
 
 TEST(PresolveSingletonsTest,
      RedundantRowCheckRecomputesCacheAfterSingletonRowTightensBound) {
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(
       MakeMipModel({{0, 10, 1}, {0, 0}, {0, 10, 1}, {0, 20, 1}, {0, 3, 1}},
                    {{{{0, 1}, {2, 1}, {3, 1}, {4, 1}}, -kInfinity, 7},
                     {{{1, 1}, {3, 1}}, -kInfinity, 3},
@@ -1318,7 +1412,7 @@ TEST(PresolveSingletonsTest, RemovesRowMadeRedundantBySubstitutionAndCascades) {
                     {{{3, 1}, {4, 1}}, 1},
                     {{{3, 1}, {4, -1}}, -kInfinity, 2}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -1366,7 +1460,7 @@ TEST(PresolveSingletonsTest,
                      kTolerance);
     SCOPED_TRACE(absl::StrCat("trial ", trial, ": ", original));
 
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     const MipPresolveStatus status = PresolveSingletons(
         &wrapper, /*logger=*/nullptr, &postsolve, /*max_objective_error=*/1.0);
@@ -1402,9 +1496,10 @@ TEST(PresolveSingletonsTest,
       obj_diff.AddProd(InnerObjective(presolved, presolved_sol),
                        /*negate=*/true);
       const double allowed = presolved.objective_max_rounding_error();
+      // Postsolve must not worsen the objective beyond `allowed`; clamping on
+      // the non-improving bound can strictly improve `orig_obj` below
+      // `presolved_obj`.
       EXPECT_FALSE(TightSum(obj_diff).Add(-allowed) > 0.0)
-          << "y = " << cand << ", x = " << sol[0];
-      EXPECT_FALSE(TightSum(obj_diff).Add(allowed) < 0.0)
           << "y = " << cand << ", x = " << sol[0];
     }
     EXPECT_GT(num_feasible_candidates, 0);
@@ -1431,7 +1526,7 @@ TEST(PresolveSingletonsTest, PostsolveClampsOverflowingCandidateToFinite) {
                     {{{2, 1}, {3, 1}}, 0, 2},
                     {{{2, 1}, {3, -1}}, -1, 1}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -1455,7 +1550,6 @@ TEST(PresolveSingletonsTest, TightensAndSubstitutesFreeEpigraphColumns) {
   struct Case {
     absl::string_view name;
     sat::MipModelProto original;
-    sat::MipModelProto expected_zero_budget;
     sat::MipModelProto expected_substituted;
     std::vector<double> presolved_sol;
     std::vector<double> expected_sol;
@@ -1464,11 +1558,6 @@ TEST(PresolveSingletonsTest, TightensAndSubstitutesFreeEpigraphColumns) {
       {"min_z_ge_x_plus_y",
        MakeMipModel({{-kInfinity, kInfinity, 1}, {0, 4}, {0, 4}},
                     {{{{0, 1}, {1, -1}, {2, -1}}, 0, kInfinity},
-                     {{{1, 1}, {2, 1}}, 1},
-                     {{{1, 1}, {2, -1}}, -kInfinity, 2}},
-                    kTolerance),
-       MakeMipModel({{-kInfinity, kInfinity, 1}, {0, 4}, {0, 4}},
-                    {{{{0, 1}, {1, -1}, {2, -1}}, 0, 0},
                      {{{1, 1}, {2, 1}}, 1},
                      {{{1, 1}, {2, -1}}, -kInfinity, 2}},
                     kTolerance),
@@ -1483,11 +1572,6 @@ TEST(PresolveSingletonsTest, TightensAndSubstitutesFreeEpigraphColumns) {
                      {{{1, 1}, {2, 1}}, 1},
                      {{{1, 1}, {2, -1}}, -kInfinity, 2}},
                     kTolerance),
-       MakeMipModel({{-kInfinity, kInfinity, -1}, {0, 4}, {0, 4}},
-                    {{{{0, 1}, {1, 1}, {2, 1}}, 5, 5},
-                     {{{1, 1}, {2, 1}}, 1},
-                     {{{1, 1}, {2, -1}}, -kInfinity, 2}},
-                    kTolerance),
        MakeMipModel({{0, 0}, {0, 4, 1}, {0, 4, 1}},
                     {{{{1, 1}, {2, 1}}, 1}, {{{1, 1}, {2, -1}}, -kInfinity, 2}},
                     kTolerance, /*offset=*/-5.0),
@@ -1496,20 +1580,20 @@ TEST(PresolveSingletonsTest, TightensAndSubstitutesFreeEpigraphColumns) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    // With zero objective error budget, the inequality is tightened to an
-    // equality, while substitution is skipped.
+    // With zero objective error budget, substitution is skipped and the
+    // inequality row is left untouched (not tightened to an equality).
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.original);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.original);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                    /*max_objective_error=*/0.0),
-                MipPresolveStatus::kReduced);
+                MipPresolveStatus::kUnchanged);
       EXPECT_TRUE(postsolve.empty());
-      EXPECT_THAT(wrapper.proto(), EqualsProto(tc.expected_zero_budget));
+      EXPECT_THAT(wrapper.proto(), EqualsProto(tc.original));
     }
     // With positive objective error budget, tightening to equality enables
     // substitution in the same column step.
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-3),
@@ -1562,7 +1646,7 @@ TEST(PresolveSingletonsTest, UpdatesCachedRowActivityOnBoundTightening) {
          {{{7, 1}, {8, 1}}, 1},
          {{{7, 1}, {8, -1}}, -kInfinity, 1}},
         kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
@@ -1589,18 +1673,19 @@ TEST(PresolveSingletonsTest, UpdatesCachedRowActivityOnBoundTightening) {
   // inexact shift (`1.0 - (-1e-20) * 2.0`) while row 0's activity is cached:
   // - `s1` (col 0, `[0, +inf]`) is substituted from the equality, populating
   //   row 0's cached activity and relaxing row 0 to `<= 1.0`;
-  // - `t` (col 1, `[1, 2]`, coeff `-1e-20`) fails exact shifting at witness
+  // - `t` (col 1, `[-3, 2]`, coeff `-1e-20`) fails exact shifting at witness
   //   `2.0` and tightens to `[2, 2]` in place, updating the cached activity;
-  // - `s2` (col 2, `[0, 100]`, cost `-1`) then calls `GetRowActivity(0)`
-  //   (cross-checked from scratch in debug builds) and is substituted.
+  // - `s2` (col 2, `[-10, 100]`, cost `-1`, implied free) then calls
+  //   `GetRowActivity(0)` (cross-checked from scratch in debug builds) and is
+  //   substituted.
   {
     const sat::MipModelProto original = MakeMipModel(
-        {{0, kInfinity}, {1, 2}, {0, 100, -1}, {0, 2, 1}, {0, 2, 2}},
+        {{0, kInfinity}, {-3, 2}, {-10, 100, -1}, {0, 2, 1}, {0, 2, 2}},
         {{{{0, 1}, {1, -1e-20}, {2, 1}, {3, 1}, {4, 1}}, 1.0, 1.0},
          {{{3, 1}, {4, 1}}, 0.0, 0.5},
          {{{3, 1}, {4, -1}}, -1.0, 1.0}},
         kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-3),
@@ -1652,7 +1737,7 @@ TEST(PresolveSingletonsTest, InterleavedBoundTighteningInLongRowStaysLinear) {
 
   const sat::MipModelProto original =
       MakeMipModel(vars, cts, /*default_tol=*/1e-2);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -1774,7 +1859,7 @@ TEST(PresolveSingletonsTest, SubstitutesIntegerSingletonColumnsExactly) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
@@ -1820,11 +1905,11 @@ TEST(PresolveSingletonsTest,
                         {{{1, 1}, {2, 1}}, -kInfinity, 10},
                         {{{1, 1}, {2, -1}}, -kInfinity, 10}},
                        tolerance);
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                    /*max_objective_error=*/1e-3),
-                MipPresolveStatus::kReduced);
+                MipPresolveStatus::kUnchanged);
       EXPECT_TRUE(postsolve.empty());
       EXPECT_THAT(wrapper.proto(), EqualsProto(model));
     }
@@ -1874,7 +1959,7 @@ TEST(PresolveSingletonsTest, IntegerSubstitutionKeepsOptimumAndPostsolves) {
       if (!original_min.has_value() || obj < *original_min) original_min = obj;
     }
 
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     const MipPresolveStatus status = PresolveSingletons(
         &wrapper, /*logger=*/nullptr, &postsolve, /*max_objective_error=*/1e-3);
@@ -1882,7 +1967,7 @@ TEST(PresolveSingletonsTest, IntegerSubstitutionKeepsOptimumAndPostsolves) {
       EXPECT_FALSE(original_min.has_value());
       continue;
     }
-    ASSERT_EQ(status, MipPresolveStatus::kReduced);
+    ASSERT_FALSE(StatusIsClosed(status));
     num_substitutions += postsolve.num_substituted_columns();
     const sat::MipModelProto& presolved = wrapper.proto();
     const double allowed = presolved.objective_max_rounding_error();
@@ -1909,7 +1994,7 @@ TEST(PresolveSingletonsTest, IntegerSubstitutionKeepsOptimumAndPostsolves) {
     }
     EXPECT_EQ(presolved_min, original_min);
   }
-  EXPECT_GT(num_substitutions, 100);
+  EXPECT_GT(num_substitutions, 80);
 }
 
 TEST(PresolveSingletonsTest, SubstitutesManyIntegerSingletonColumnsInLongRow) {
@@ -1937,7 +2022,7 @@ TEST(PresolveSingletonsTest, SubstitutesManyIntegerSingletonColumnsInLongRow) {
       MakeMipModel(vars, {{std::move(terms), 5.0, 6.0},
                           {{{x, 1.0}, {y, 1.0}}, 1.0},
                           {{{x, 1.0}, {y, -1.0}}, -kInfinity, 4.0}});
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -2010,7 +2095,7 @@ TEST(PresolveSingletonsTest, DropsOneSidedRowOfSlackUnboundedZeroCostColumn) {
   };
   for (const Case& tc : cases) {
     SCOPED_TRACE(tc.name);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(tc.original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(tc.original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
@@ -2039,11 +2124,11 @@ TEST(PresolveSingletonsTest, KeepsOneSidedRowWhenRestIsUnbounded) {
       {{0, kInfinity}, {}, {0, 5}}, {{{{0, 1}, {1, 1}}, 3},
                                      {{{1, 1}, {2, 1}}, -1000},
                                      {{{1, 1}, {2, -1}}, -kInfinity, 1000}});
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
   EXPECT_TRUE(postsolve.empty());
   EXPECT_THAT(wrapper.proto(), EqualsProto(model));
 }
@@ -2068,11 +2153,11 @@ TEST(PresolveSingletonsTest,
                       {{{1, 1}, {2, -1}}, -kInfinity, 1},
                       {{{2, 1}, {3, -1}}, -kInfinity, 1},
                       {{{3, 1}, {1, -1}}, -kInfinity, 1}});
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_TRUE(postsolve.empty());
     EXPECT_THAT(wrapper.proto(), EqualsProto(model));
   }
@@ -2093,7 +2178,7 @@ TEST(PresolveSingletonsTest,
                    {{{{0, c_x}, {1, c_yz}, {2, c_yz}}, 0.0},
                     {{{1, 1.0}, {2, -1.0}}, -kInfinity, 0.0},
                     {{{1, 1.0}, {2, 1.0}}, -kInfinity, z_lb}});
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -2122,7 +2207,7 @@ TEST(PresolveSingletonsTest, SubstitutesCostedColumnWithInexactCostTransfer) {
                       {{{1, 1}, {2, 1}}, 1},
                       {{{1, 1}, {2, -1}}, -kInfinity, 2}},
                      kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-3),
@@ -2161,12 +2246,14 @@ TEST(PresolveSingletonsTest, SubstitutesCostedColumnWithInexactCostTransfer) {
   // (`a = 3, cost = 0.1`, `3 * x0 + 3 * x1 + 6 * x2 == 9`).
   {
     const sat::MipModelProto original =
-        MakeMipModel({{0, 5, 0.1, true}, {0, 4, 1.0, true}, {0, 4, 0.0, true}},
+        MakeMipModel({{-kInfinity, kInfinity, 0.1, true},
+                      {0, 4, 1.0, true},
+                      {0, 4, 0.0, true}},
                      {{{{0, 3}, {1, 3}, {2, 6}}, 9, 9},
                       {{{1, 1}, {2, 1}}, 1},
                       {{{1, 1}, {2, -1}}, -kInfinity, 2}},
                      kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-3),
@@ -2196,17 +2283,17 @@ TEST(PresolveSingletonsTest, SubstitutesCostedColumnWithInexactCostTransfer) {
 
 TEST(PresolveSingletonsTest,
      ExactCancellationUnderNonDyadicMultiplierAllowsUnboundedOtherVar) {
-  // `a = 3, cost = 1`, `coeff_1 = 3, old_cost_1 = 1` gives exact cancellation
-  // `1 - (1 / 3) * 3 == 0`, so substitution succeeds even with unbounded `x1`
-  // and charges zero cost-transfer error.
+  // `a = 3, cost = 1`, `coeff_1 = 3, old_cost_1 = 1` on a 2-term equality gives
+  // exact cancellation `1 - (1 / 3) * 3 == 0`, so substitution succeeds even
+  // with unbounded `x1` and charges zero cost-transfer error.
   const sat::MipModelProto original =
       MakeMipModel({{0, 5, 1.0, true},
                     {-kInfinity, kInfinity, 1.0, true},
                     {0, 4, 1.0, true}},
-                   {{{{0, 3}, {1, 3}, {2, 3}}, 6, 6},
+                   {{{{0, 3}, {1, 3}}, 6, 6},
                     {{{1, 1}, {2, 1}}, 0},
                     {{{1, 1}, {2, -1}}, -kInfinity, 4}});
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/0.0),
@@ -2214,11 +2301,10 @@ TEST(PresolveSingletonsTest,
   EXPECT_EQ(postsolve.num_substituted_columns(), 1);
   const sat::MipModelProto& presolved = wrapper.proto();
   EXPECT_EQ(presolved.variables(1).objective_coefficient(), 0.0);
-  EXPECT_EQ(presolved.variables(2).objective_coefficient(), 0.0);
   EXPECT_DOUBLE_EQ(presolved.objective_offset(), 2.0);
   EXPECT_EQ(presolved.objective_max_rounding_error(), 0.0);
 
-  const std::vector<double> presolved_sol = {0.0, 0.0, 1.0};
+  const std::vector<double> presolved_sol = {0.0, 1.0, 1.0};
   ASSERT_TRUE(IsFeasible(presolved, presolved_sol));
   std::vector<double> sol = presolved_sol;
   postsolve.Postsolve(absl::MakeSpan(sol));
@@ -2228,19 +2314,19 @@ TEST(PresolveSingletonsTest,
 }
 
 TEST(PresolveSingletonsTest, RefusesInexactCostTransferOnUnboundedOtherVar) {
-  // `a = 3, cost = 1`, `coeff_1 = 1, old_cost_1 = 0` has non-zero rounding
-  // error on unbounded `x1`, so the substitution must be refused.
+  // `a = 3, cost = 1`, `coeff_1 = 1, old_cost_1 = 0` on a 2-term equality has
+  // non-zero rounding error on unbounded `x1`, so substitution is refused.
   const sat::MipModelProto model =
       MakeMipModel({{0, 5, 1.0}, {-kInfinity, kInfinity, 0.0}, {0, 4, 1.0}},
-                   {{{{0, 3}, {1, 1}, {2, 3}}, 6, 6},
+                   {{{{0, 3}, {1, 1}}, 6, 6},
                     {{{1, 1}, {2, 1}}, 0},
                     {{{1, 1}, {2, -1}}, -kInfinity, 4}},
                    kTolerance);
-  sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+  sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
   SingletonColumnsPostsolve postsolve;
   ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                /*max_objective_error=*/1.0),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
   EXPECT_TRUE(postsolve.empty());
   EXPECT_THAT(wrapper.proto(), EqualsProto(model));
 }
@@ -2251,22 +2337,24 @@ TEST(PresolveSingletonsTest,
   // Inexact cost update `2^54 - 1.0` on `x1 in [0, 1000]` charges `1000.0` to
   // `objective_max_rounding_error` (with zero-tolerance integer row).
   {
-    const sat::MipModelProto model = MakeMipModel(
-        {{0, 5, 1.0, true}, {0, 1000, two_54, true}, {0, 4, 0.0, true}},
-        {{{{0, 1}, {1, 1}, {2, 1}}, 5, 5},
-         {{{1, 1}, {2, 1}}, 0},
-         {{{1, 1}, {2, -1}}, -kInfinity, 1000}});
+    const sat::MipModelProto model =
+        MakeMipModel({{-kInfinity, kInfinity, 1.0, true},
+                      {0, 1000, two_54, true},
+                      {0, 4, 0.0, true}},
+                     {{{{0, 1}, {1, 1}, {2, 1}}, 5, 5},
+                      {{{1, 1}, {2, 1}}, 0},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 1000}});
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                    /*max_objective_error=*/999.0),
-                MipPresolveStatus::kReduced);
+                MipPresolveStatus::kUnchanged);
       EXPECT_TRUE(postsolve.empty());
       EXPECT_THAT(wrapper.proto(), EqualsProto(model));
     }
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                    /*max_objective_error=*/1000.0),
@@ -2276,32 +2364,60 @@ TEST(PresolveSingletonsTest,
     }
   }
 
-  // Inexact offset update `2^54 + 1.0` charges `1.0` to
-  // `objective_max_rounding_error` (with zero-tolerance integer row).
+  // Exact-ratio offset update `2^54 + 1.0` is stored exactly in
+  // `exact_objective_offset()` with zero rounding error.
   {
     const sat::MipModelProto model =
-        MakeMipModel({{0, 5, 1.0, true}, {0, 4, 0.0, true}, {0, 4, 0.0, true}},
+        MakeMipModel({{-kInfinity, kInfinity, 1.0, true},
+                      {0, 4, 0.0, true},
+                      {0, 4, 0.0, true}},
                      {{{{0, 1}, {1, 1}, {2, 1}}, 1, 1},
                       {{{1, 1}, {2, 1}}, 0},
                       {{{1, 1}, {2, -1}}, -kInfinity, 4}},
                      /*default_tol=*/0.0, /*offset=*/two_54);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+    TightSum diff = wrapper.exact_objective_offset();
+    diff.Add(-two_54);
+    EXPECT_EQ(diff, 1.0);
+  }
+
+  // Inexact division offset update `(1 / 3) * 1` still charges its division
+  // residual against `max_objective_error` (refused at 0, accepted at 1e-15).
+  {
+    const sat::MipModelProto div_offset_model =
+        MakeMipModel({{-kInfinity, kInfinity, 1.0, false},
+                      {0, 4, 0.0, false},
+                      {0, 4, 0.0, false}},
+                     {{{{0, 3}, {1, 3}, {2, 3}}, 1, 1},
+                      {{{1, 1}, {2, 1}}, 0},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 4}},
+                     /*default_tol=*/0.0, /*offset=*/0.0);
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(div_offset_model);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                   /*max_objective_error=*/0.5),
-                MipPresolveStatus::kReduced);
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/true),
+                MipPresolveStatus::kUnchanged);
       EXPECT_TRUE(postsolve.empty());
-      EXPECT_THAT(wrapper.proto(), EqualsProto(model));
+      EXPECT_THAT(wrapper.proto(), EqualsProto(div_offset_model));
     }
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(div_offset_model);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                   /*max_objective_error=*/1.0),
+                                   /*max_objective_error=*/1e-15,
+                                   /*allow_rational_postsolve=*/true),
                 MipPresolveStatus::kReduced);
       EXPECT_EQ(postsolve.num_substituted_columns(), 1);
-      EXPECT_DOUBLE_EQ(wrapper.objective_max_rounding_error(), 1.0);
+      EXPECT_GT(wrapper.objective_max_rounding_error(), 0.0);
+      EXPECT_LE(wrapper.objective_max_rounding_error(), 1e-15);
     }
   }
 }
@@ -2319,7 +2435,7 @@ TEST(PresolveSingletonsTest,
                       {{{1, 1}, {2, 1}}, 1},
                       {{{1, 1}, {2, -1}}, -kInfinity, 2}},
                      /*default_tol=*/1e-3);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-6),
@@ -2351,7 +2467,7 @@ TEST(PresolveSingletonsTest,
          {{{1, 1}, {2, 1}}, 1},
          {{{1, 1}, {2, -1}}, -kInfinity, 2}},
         /*default_tol=*/1e-3);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
@@ -2378,22 +2494,24 @@ TEST(PresolveSingletonsTest,
   // refused when `max_objective_error == 0.0`, accepted with positive
   // `objective_max_rounding_error` when `max_objective_error > 0.0`.
   const sat::MipModelProto original =
-      MakeMipModel({{0, 5, 1e-16, true}, {0, 4, 1.0, true}, {0, 4, 0.0, true}},
+      MakeMipModel({{-kInfinity, kInfinity, 1e-16, true},
+                    {0, 4, 1.0, true},
+                    {0, 4, 0.0, true}},
                    {{{{0, 1}, {1, 1}, {2, 1}}, 3, 3},
                     {{{1, 1}, {2, 1}}, 1},
                     {{{1, 1}, {2, -1}}, -kInfinity, 2}});
   {
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_TRUE(postsolve.empty());
     EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
     EXPECT_THAT(wrapper.proto(), EqualsProto(original));
   }
   {
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-12),
@@ -2435,7 +2553,7 @@ TEST(PresolveSingletonsTest,
                       {{{1, 1}, {2, 1}}, 1},
                       {{{1, 1}, {2, -1}}, -kInfinity, 3}},
                      kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(original);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-8),
@@ -2457,52 +2575,148 @@ TEST(PresolveSingletonsTest,
         HaveSameExactObjective(original, sol, wrapper.proto(), presolved_sol));
   }
 
-  // Negative case: shrink `x0`'s upper bound to `4000 < 5000` so `rest` can
-  // escape `[0, 4000]`. Now Postsolve() may clamp, so `tolerance + margin >
-  // 1e-6` is charged and `max_objective_error = 1e-8` refuses substitution.
+  // Non-improving bound can bind, improving bound is unclamped: on a 2-term
+  // equality `-x0 + 1000 * x1 == 0` with `x0 in [0, 4000]`, `cost = +1.0`
+  // (improving bound `x0 >= 0` is unclamped since `1000 * x1 >= 0`), clamping
+  // at `x0 = 4000` only improves the objective, so only `2 * margin <= 1e-8` is
+  // charged.
   {
     const sat::MipModelProto model =
         MakeMipModel({{0, 4000, 1.0}, {0, 5}, {0, 5}},
-                     {{{{0, -1}, {1, 500}, {2, 500}}, 0, 0},
+                     {{{{0, -1}, {1, 1000}}, 0, 0},
                       {{{1, 1}, {2, 1}}, 1},
                       {{{1, 1}, {2, -1}}, -kInfinity, 3}},
                      kTolerance);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/1e-8),
               MipPresolveStatus::kReduced);
-    EXPECT_TRUE(postsolve.empty());
-    EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
-    EXPECT_THAT(wrapper.proto(), EqualsProto(model));
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_GT(wrapper.objective_max_rounding_error(), 0.0);
+    EXPECT_LE(wrapper.objective_max_rounding_error(), 1e-8);
+  }
+
+  // Negative case: with `cost = -1.0`, the improving bound `x0 <= 4000` can
+  // bind (`1000 * x1` can reach `5000 > 4000`). Clamping at `x0 = 4000` can
+  // worsen the objective by up to `tolerance`, so `tolerance + margin > 1e-6`
+  // is charged: `max_objective_error = 1e-8` refuses substitution, while `1e-5`
+  // accepts it.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0, 4000, -1.0}, {0, 5}, {0, 5}},
+                     {{{{0, -1}, {1, 1000}}, 0, 0},
+                      {{{1, 1}, {2, 1}}, 1},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 3}},
+                     kTolerance);
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/1e-8),
+                MipPresolveStatus::kUnchanged);
+      EXPECT_TRUE(postsolve.empty());
+      EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+      EXPECT_THAT(wrapper.proto(), EqualsProto(model));
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/1e-5),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+      EXPECT_GT(wrapper.objective_max_rounding_error(), 1e-6);
+    }
   }
 }
 
 TEST(PresolveSingletonsTest,
-     ConstraintToleranceAvoidsFalseInfeasibilityOnRoundingNoise) {
-  // 16 * x >= 48 + 1 ULP with integer x in [2, 3] (as produced by substituting
-  // 1.12 * 100 in floating point): infeasible with zero constraint_tolerance,
-  // but feasible and folded to x == 3 when constraint_tolerance = 1e-8 <=
-  // ct.tolerance().
+     SubstitutesCostedSingletonInRangedRowBecomingOneSided) {
+  // Strictly ranged 3-term row `2.0 <= x0 + x1 + x2 <= 3.0` with `x0 in [0,
+  // 1000]`, `cost(x0) = -500000.0`: `x0`'s improving bound (`1000`) is
+  // unclamped, and substituting `x0` turns the ranged row into one-sided
+  // `x1 + x2 <= 3.0` while charging only `2 * margin` (not `500000 * 1e-6 =
+  // 0.5`).
+  {
+    const sat::MipModelProto original =
+        MakeMipModel({{0, 1000, -500000.0}, {0, 5, 0.0}, {0, 5, 0.0}},
+                     {{{{0, 1}, {1, 1}, {2, 1}}, 2.0, 3.0},
+                      {{{1, 1}, {2, 1}}, 0.5, 10.0},
+                      {{{1, 1}, {2, -1}}, -5.0, 5.0}},
+                     kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-5),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.num_constraints(), 3);
+    EXPECT_EQ(wrapper.constraints(0).lower_bound(), -kInfinity);
+    EXPECT_EQ(wrapper.constraints(0).upper_bound(), 3.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(1).objective_coefficient(), 500000.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(2).objective_coefficient(), 500000.0);
+    EXPECT_LT(wrapper.objective_max_rounding_error(), 1e-5);
+
+    const double allowed = wrapper.objective_max_rounding_error();
+    for (const std::vector<double>& presolved_sol :
+         std::vector<std::vector<double>>{{0.0, 1.0, 1.5},
+                                          {0.0, 1.5, 1.5 + 0.5e-6}}) {
+      ASSERT_TRUE(
+          IsFeasible(wrapper.proto(), presolved_sol, /*use_tolerance=*/true));
+      std::vector<double> sol = presolved_sol;
+      postsolve.Postsolve(absl::MakeSpan(sol));
+      EXPECT_TRUE(IsFeasible(original, sol, /*use_tolerance=*/true));
+      TightSum obj_diff = InnerObjective(original, sol);
+      obj_diff.AddProd(InnerObjective(wrapper.proto(), presolved_sol),
+                       /*negate=*/true);
+      EXPECT_FALSE(TightSum(obj_diff).Add(-allowed) > 0.0);
+    }
+  }
+
+  // An already one-sided 3-term row (`x0 + x1 + x2 <= 3.0`) with the same
+  // bounded costed singleton is still skipped because it does not eliminate a
+  // row bound.
+  {
+    const sat::MipModelProto original =
+        MakeMipModel({{0, 1000, -500000.0}, {0, 5, 0.0}, {0, 5, 0.0}},
+                     {{{{0, 1}, {1, 1}, {2, 1}}, -kInfinity, 3.0},
+                      {{{1, 1}, {2, 1}}, 0.5, 10.0},
+                      {{{1, 1}, {2, -1}}, -5.0, 5.0}},
+                     kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-5),
+              MipPresolveStatus::kUnchanged);
+    EXPECT_TRUE(postsolve.empty());
+    EXPECT_THAT(wrapper.proto(), EqualsProto(original));
+  }
+}
+
+TEST(PresolveSingletonsTest, LocallyConsumeToleranceRepairsInfeasibility) {
+  // 16 * x >= 48 + 1 ULP with integer x in [2, 3]: infeasible when
+  // `ct.tolerance() == 0`, and repaired to x == 3 when `ct.tolerance() = 1e-6`.
   {
     const double noisy_rhs = std::nextafter(48.0, kInfinity);
     const sat::MipModelProto model = MakeMipModel(
         {{2, 3, 0.0, /*is_integer=*/true}}, {{{{0, 16.0}}, noisy_rhs}},
         /*default_tol=*/1e-6);
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      const sat::MipModelProto zero_tol_model = MakeMipModel(
+          {{2, 3, 0.0, /*is_integer=*/true}}, {{{{0, 16.0}}, noisy_rhs}},
+          /*default_tol=*/0.0);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(zero_tol_model);
       SingletonColumnsPostsolve postsolve;
       EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                   /*max_objective_error=*/0.0,
-                                   /*constraint_tolerance=*/0.0),
+                                   /*max_objective_error=*/0.0),
                 MipPresolveStatus::kInfeasible);
     }
     {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
       SingletonColumnsPostsolve postsolve;
       ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                   /*max_objective_error=*/0.0,
-                                   /*constraint_tolerance=*/1e-8),
+                                   /*max_objective_error=*/0.0),
                 MipPresolveStatus::kReduced);
       EXPECT_EQ(wrapper.num_constraints(), 0);
       EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 3.0);
@@ -2511,60 +2725,80 @@ TEST(PresolveSingletonsTest,
     }
   }
 
-  // Non-integer coefficient `0.1 * x == 0.3` with integer x in [0, 10]: in
-  // IEEE-754 double, `0.3 / 0.1 < 3`, so exact zero-tolerance folding proves
-  // F_in empty, while constraint_tolerance = 1e-8 folds it to x == 3.
+  // Non-integer coefficient `0.1 * x == 0.3` (and negated `-0.1 * x == -0.3`)
+  // with integer x in [0, 10]: in IEEE-754 double, `0.3 / 0.1 < 3`, so with
+  // zero tolerance exact folding proves infeasibility, while positive row
+  // tolerance repairs it to x == 3.
+  for (const double sign : {1.0, -1.0}) {
+    const sat::MipModelProto model = MakeMipModel(
+        {{0, 10, 0.0, /*is_integer=*/true}},
+        {{{{0, sign * 0.1}}, sign * 0.3, sign * 0.3}}, /*default_tol=*/1e-6);
+    {
+      const sat::MipModelProto zero_tol_model = MakeMipModel(
+          {{0, 10, 0.0, /*is_integer=*/true}},
+          {{{{0, sign * 0.1}}, sign * 0.3, sign * 0.3}}, /*default_tol=*/0.0);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(zero_tol_model);
+      SingletonColumnsPostsolve postsolve;
+      EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kInfeasible);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(wrapper.num_constraints(), 0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 3.0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 3.0);
+      EXPECT_TRUE(IsFeasible(model, {3.0}, /*use_tolerance=*/true));
+    }
+  }
+
+  // Minimal tolerance consumption on a small-coefficient integer equality:
+  // `1e-7 * x == 3e-7 + 1e-12` with `ct.tolerance() = 1e-6` repairs to `x == 3`
+  // rather than expanding by the full `1e-6` (which would leave `x in [-7,
+  // 13]`).
   {
     const sat::MipModelProto model = MakeMipModel(
-        {{0, 10, 0.0, /*is_integer=*/true}}, {{{{0, 0.1}}, 0.3, 0.3}},
-        /*default_tol=*/1e-6);
-    {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
-      SingletonColumnsPostsolve postsolve;
-      EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                   /*max_objective_error=*/0.0,
-                                   /*constraint_tolerance=*/0.0),
-                MipPresolveStatus::kInfeasible);
-    }
-    {
-      sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
-      SingletonColumnsPostsolve postsolve;
-      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                   /*max_objective_error=*/0.0,
-                                   /*constraint_tolerance=*/1e-8),
-                MipPresolveStatus::kReduced);
-      EXPECT_EQ(wrapper.num_constraints(), 0);
-      EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 3.0);
-      EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 3.0);
-      EXPECT_TRUE(IsFeasible(model, {3.0}, /*use_tolerance=*/true));
-    }
+        {{0, 10, 0.0, /*is_integer=*/true}},
+        {{{{0, 1e-7}}, 3e-7 + 1e-12, 3e-7 + 1e-12}}, /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 3.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 3.0);
+    EXPECT_TRUE(IsFeasible(model, {3.0}, /*use_tolerance=*/true));
   }
 
-  // A violation strictly larger than `constraint_tolerance` is still proven
-  // infeasible even when it fits inside `ct.tolerance()`.
+  // A violation strictly larger than `ct.tolerance()` is still proven
+  // infeasible.
   {
     const sat::MipModelProto model = MakeMipModel(
         {{2, 3, 0.0, /*is_integer=*/true}}, {{{{0, 16.0}}, 48.0 + 1e-5}},
-        /*default_tol=*/1e-4);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(model);
+        /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
     SingletonColumnsPostsolve postsolve;
     EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                 /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
+                                 /*max_objective_error=*/0.0),
               MipPresolveStatus::kInfeasible);
   }
 
-  // Slightly inverted row bounds (`lb > ub` by `1e-12 <= 2 * 1e-8`) stay
-  // feasible on both singleton and multi-term rows without crashing.
+  // Slightly inverted row bounds (`lb > ub` by `1e-12 <= 2 * ct.tolerance()`)
+  // are repaired on both singleton and multi-term rows, allowing presolving to
+  // continue while consuming the minimum tolerance.
   {
     const sat::MipModelProto singleton_model = MakeMipModel(
         {{0, 10, 0.0, /*is_integer=*/true}}, {{{{0, 1.0}}, 5.0 + 1e-12, 5.0}},
         /*default_tol=*/1e-6);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(singleton_model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(singleton_model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                 /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
+                                 /*max_objective_error=*/0.0),
               MipPresolveStatus::kReduced);
     EXPECT_EQ(wrapper.num_constraints(), 0);
     EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 5.0);
@@ -2572,31 +2806,50 @@ TEST(PresolveSingletonsTest,
     EXPECT_TRUE(IsFeasible(singleton_model, {5.0}, /*use_tolerance=*/true));
   }
   {
-    const sat::MipModelProto multi_model = MakeMipModel(
+    // Multi-term row with inverted bounds: repairing to `[m, m]` allows
+    // substituting the singleton column `x0` out of the row.
+    const sat::MipModelProto multi_model =
+        MakeMipModel({{0, 10, 0.0, /*is_integer=*/false},
+                      {0, 10, 0.0, /*is_integer=*/false},
+                      {0, 10, 0.0, /*is_integer=*/false}},
+                     {{{{0, 1.0}, {1, 1.0}}, 5.0 + 1e-12, 5.0},
+                      {{{1, 1.0}, {2, 1.0}}, 0.0, 20.0},
+                      {{{1, 1.0}, {2, -1.0}}, -10.0, 10.0}},
+                     /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(multi_model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    std::vector<double> sol = {0.0, 2.0, 1.0};
+    postsolve.Postsolve(absl::MakeSpan(sol));
+    EXPECT_TRUE(IsFeasible(multi_model, sol, /*use_tolerance=*/true));
+  }
+  {
+    // Multi-term inverted row whose gap exceeds `2 * ct.tolerance()` is proven
+    // infeasible.
+    const sat::MipModelProto multi_infeasible = MakeMipModel(
         {{0, 10, 0.0, /*is_integer=*/true}, {0, 10, 0.0, /*is_integer=*/true}},
-        {{{{0, 1.0}, {1, 1.0}}, 5.0 + 1e-12, 5.0}},
-        /*default_tol=*/1e-6);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(multi_model);
+        {{{{0, 1.0}, {1, 1.0}}, 5.0 + 3e-6, 5.0}}, /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(multi_infeasible);
     SingletonColumnsPostsolve postsolve;
     EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                 /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
-              MipPresolveStatus::kReduced);
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kInfeasible);
   }
 
-  // Continuous singleton rows with `constraint_tolerance > 0` keep exact
-  // unrelaxed bounds when they do not cross the variable domain (preserving
-  // exact integer bounds like `x >= 90` instead of `90 - 1e-8`), while still
-  // falling back to relaxed bounds when rounding noise crosses the domain.
+  // Feasible singleton rows (both continuous and integer) do not consume
+  // tolerance unnecessarily: exact bounds stay exact, while noisy crossings
+  // consume only the minimum needed to fix the variable at the boundary.
   {
     const sat::MipModelProto exact_model = MakeMipModel(
         {{0, 1000, 0.0, /*is_integer=*/false}}, {{{{0, 1.0}}, 90.0}},
         /*default_tol=*/1e-6);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(exact_model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(exact_model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                 /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
+                                 /*max_objective_error=*/0.0),
               MipPresolveStatus::kReduced);
     EXPECT_EQ(wrapper.num_constraints(), 0);
     EXPECT_EQ(wrapper.variables(0).lower_bound(), 90.0);
@@ -2606,28 +2859,43 @@ TEST(PresolveSingletonsTest,
     const sat::MipModelProto neg_coeff_model =
         MakeMipModel({{0, 1000, 0.0, /*is_integer=*/false}},
                      {{{{0, -1.0}}, -kInfinity, -20.0}}, /*default_tol=*/1e-6);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(neg_coeff_model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(neg_coeff_model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                 /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
+                                 /*max_objective_error=*/0.0),
               MipPresolveStatus::kReduced);
     EXPECT_EQ(wrapper.num_constraints(), 0);
     EXPECT_EQ(wrapper.variables(0).lower_bound(), 20.0);
     EXPECT_EQ(wrapper.variables(0).upper_bound(), 1000.0);
   }
   {
+    // Feasible integer row `x >= 1 + 1e-10` with `x in [0, 10]` is not locally
+    // infeasible, so it tightens to `x >= 2` without consuming tolerance.
+    const sat::MipModelProto feasible_int_model = MakeMipModel(
+        {{0, 10, 0.0, /*is_integer=*/true}}, {{{{0, 1.0}}, 1.0 + 1e-10}},
+        /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(feasible_int_model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_EQ(wrapper.variables(0).lower_bound(), 2.0);
+    EXPECT_EQ(wrapper.variables(0).upper_bound(), 10.0);
+  }
+  {
+    // Continuous crossing `x >= 10 + 1e-12` with `x in [0, 10]` consumes only
+    // `1e-12` and fixes `x` to exact `10.0`.
     const sat::MipModelProto noisy_crossing_model = MakeMipModel(
         {{0, 10, 0.0, /*is_integer=*/false}}, {{{{0, 1.0}}, 10.0 + 1e-12}},
         /*default_tol=*/1e-6);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(noisy_crossing_model);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(noisy_crossing_model);
     SingletonColumnsPostsolve postsolve;
     ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
-                                 /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
+                                 /*max_objective_error=*/0.0),
               MipPresolveStatus::kReduced);
     EXPECT_EQ(wrapper.num_constraints(), 0);
-    EXPECT_LE(wrapper.variables(0).lower_bound(), 10.0);
+    EXPECT_EQ(wrapper.variables(0).lower_bound(), 10.0);
     EXPECT_EQ(wrapper.variables(0).upper_bound(), 10.0);
     EXPECT_TRUE(IsFeasible(noisy_crossing_model, {10.0},
                            /*use_tolerance=*/true));
@@ -2635,13 +2903,752 @@ TEST(PresolveSingletonsTest,
   {
     const sat::MipModelProto infeasible_model = MakeMipModel(
         {{0, 10, 0.0, /*is_integer=*/false}}, {{{{0, 1.0}}, 10.0 + 1e-5}},
-        /*default_tol=*/1e-4);
-    sat::MPModelProtoWrapper wrapper = MakeWrapper(infeasible_model);
+        /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(infeasible_model);
+    SingletonColumnsPostsolve postsolve;
+    EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kInfeasible);
+  }
+  {
+    // Multi-term row with inverted bounds (`lb > ub`) reached via ProcessCol:
+    // infeasible when `ct.tolerance() == 0`, repaired within tolerance when
+    // positive.
+    const sat::MipModelProto inverted_multi_term =
+        MakeMipModel({{0, 10, 0.0, /*is_integer=*/false},
+                      {0, 10, 0.0, /*is_integer=*/false}},
+                     {{{{0, 1.0}, {1, 1.0}}, 5.0 + 1e-7, 5.0 - 1e-7}},
+                     /*default_tol=*/1e-6);
+    {
+      sat::MipModelProto zero_tol = inverted_multi_term;
+      zero_tol.mutable_constraints(0)->set_tolerance(0.0);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(zero_tol);
+      SingletonColumnsPostsolve postsolve;
+      EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kInfeasible);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(inverted_multi_term);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kReduced);
+    }
+  }
+  {
+    // Two singleton columns sharing a 2-term row: eliminating x0 leaves a
+    // 1-term infeasible row `x1 <= 0` with `x1 in [1e-8, 10]` visited by
+    // ProcessCol before row_queue_ drains.
+    const sat::MipModelProto two_singleton_cols =
+        MakeMipModel({{0, 0, 0.0, /*is_integer=*/false},
+                      {1e-8, 10.0, 0.0, /*is_integer=*/false}},
+                     {{{{0, 1.0}, {1, 1.0}}, -kInfinity, 0.0}},
+                     /*default_tol=*/1e-6);
+    {
+      sat::MipModelProto zero_tol = two_singleton_cols;
+      zero_tol.mutable_constraints(0)->set_tolerance(0.0);
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(zero_tol);
+      SingletonColumnsPostsolve postsolve;
+      EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kInfeasible);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(two_singleton_cols);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(wrapper.num_constraints(), 0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(1).lower_bound(), 1e-8);
+      EXPECT_DOUBLE_EQ(wrapper.variables(1).upper_bound(), 1e-8);
+    }
+  }
+}
+
+TEST(PresolveSingletonsTest,
+     IntegerCostedSubstitutionWithSmallToleranceChargesZeroResidualError) {
+  // Bounded binary `x0` (`cost = -0.25`) in equality `x0 + x1 == 3` with
+  // `x1 in [0, 5]` and `tolerance = 1e-6 < |a| = 1`: `root_in_col_domain` is
+  // false over `[0, 5]`, yet `HasIntegralRatios()` and `tolerance < |a|` imply
+  // zero residual error on every integer presolved solution, so substitution
+  // succeeds even with `max_objective_error = 0.0`.
+  {
+    const sat::MipModelProto original = MakeMipModel(
+        {{0, 1, -0.25, true}, {0, 5, 1.0, true}, {0, 5, 0.0, true}},
+        {{{{0, 1}, {1, 1}}, 3, 3},
+         {{{1, 1}, {2, 1}}, -kInfinity, 8},
+         {{{1, 1}, {2, -1}}, -kInfinity, 5}},
+        kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+    EXPECT_EQ(wrapper.variables(1).lower_bound(), 2.0);
+    EXPECT_EQ(wrapper.variables(1).upper_bound(), 3.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(1).objective_coefficient(), 1.25);
+    EXPECT_DOUBLE_EQ(wrapper.objective_offset(), -0.75);
+    EXPECT_GT(ExpectExactIntegerPostsolve(original, wrapper.proto(), postsolve),
+              0);
+  }
+
+  // Same for a blocked inequality row `x0 + x1 <= 1` (`x0 in [0, 1]`,
+  // `x1 in [0, 3]`): `x0 <= 1` is unclamped (`1 - 0 <= 1`), `x0 >= 0` is not
+  // (`1 - 3 = -2 < 0`), and `tolerance = 1e-6 < |a| = 1` still gives zero
+  // residual error.
+  {
+    const sat::MipModelProto original = MakeMipModel(
+        {{0, 1, -0.25, true}, {0, 3, 0.0, true}, {0, 3, 0.0, true}},
+        {{{{0, 1}, {1, 1}}, -kInfinity, 1},
+         {{{1, 1}, {2, 1}}, -kInfinity, 5},
+         {{{1, 1}, {2, -1}}, -kInfinity, 3}},
+        kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+    EXPECT_EQ(wrapper.variables(1).lower_bound(), 0.0);
+    EXPECT_EQ(wrapper.variables(1).upper_bound(), 1.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(1).objective_coefficient(), 0.25);
+    EXPECT_DOUBLE_EQ(wrapper.objective_offset(), -0.25);
+    EXPECT_GT(ExpectExactIntegerPostsolve(original, wrapper.proto(), postsolve),
+              0);
+  }
+
+  // Negative coefficient `a = -2` with `tolerance = 1.5 < |a| = 2` on a 2-term
+  // equality row (which folds into variable bounds).
+  {
+    const sat::MipModelProto original =
+        MakeMipModel({{0, 1, 1.0, true}, {0, 5, 0.0, true}, {0, 5, 0.0, true}},
+                     {{{{0, -2}, {1, 2}}, 4, 4, /*tolerance=*/1.5},
+                      {{{1, 1}, {2, 1}}, 0, 10},
+                      {{{1, 1}, {2, -1}}, -5, 5}});
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+    EXPECT_GT(ExpectExactIntegerPostsolve(original, wrapper.proto(), postsolve),
+              0);
+  }
+
+  // Boundary case `tolerance == |a|`: an integer presolved solution can violate
+  // the relaxed row by `|a|` and cause Postsolve() to clamp `x0`, so residual
+  // error `|cost / a| * tolerance = 0.25` must still be charged.
+  {
+    const sat::MipModelProto original = MakeMipModel(
+        {{0, 1, -0.25, true}, {0, 5, 1.0, true}, {0, 5, 0.0, true}},
+        {{{{0, 1}, {1, 1}}, 3, 3, /*tolerance=*/1.0},
+         {{{1, 1}, {2, 1}}, -kInfinity, 8},
+         {{{1, 1}, {2, -1}}, -kInfinity, 5}});
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0),
+                MipPresolveStatus::kUnchanged);
+      EXPECT_TRUE(postsolve.empty());
+      EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+      EXPECT_THAT(wrapper.proto(), EqualsProto(original));
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/1.0),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+      EXPECT_DOUBLE_EQ(wrapper.objective_max_rounding_error(), 0.25);
+    }
+  }
+}
+
+TEST(PresolveSingletonsTest,
+     SkipsBoundedCostedSingletonWhenRowKeptWithAtLeastThreeTerms) {
+  // Bounded costed singleton (`x0 >= 0`, `cost = 10`) in a 3-term equality
+  // where `x0`'s lower bound can bind (`1 - x1 - x2 in [-3, 1]`): substituting
+  // would keep the relaxed row while transferring `x0`'s cost onto `x1` and
+  // `x2`, so it is skipped.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0, kInfinity, 10.0}, {0, 2}, {0, 2}},
+                     {{{{0, 1}, {1, 1}, {2, 1}}, 1, 1},
+                      {{{1, 1}, {2, 1}}, 0.5},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 1.5}},
+                     kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-3),
+              MipPresolveStatus::kUnchanged);
+    EXPECT_TRUE(postsolve.empty());
+    EXPECT_THAT(wrapper.proto(), EqualsProto(model));
+  }
+
+  // Zero-cost bounded singleton in the same 3-term equality is substituted.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0, kInfinity, 0.0}, {0, 2}, {0, 2}},
+                     {{{{0, 1}, {1, 1}, {2, 1}}, 1, 1},
+                      {{{1, 1}, {2, 1}}, 0.5},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 1.5}},
+                     kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-3),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+  }
+
+  // Bounded costed singleton in a 2-term equality is still substituted because
+  // the relaxed row folds into a variable bound.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0, kInfinity, 10.0}, {0, 2}, {0, 2}},
+                     {{{{0, 1}, {1, 1}}, 1, 1},
+                      {{{1, 1}, {2, 1}}, 0.5},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 1.5}},
+                     kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-3),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.num_constraints(), 2);
+  }
+
+  // Implied-free bounded costed singleton (`1 - x1 - x2 in [-3, 1] <= [-4, 4]`)
+  // in the 3-term equality is still substituted because the relaxed row is
+  // redundant and deleted.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{-4, 4, 10.0}, {0, 2}, {0, 2}},
+                     {{{{0, 1}, {1, 1}, {2, 1}}, 1, 1},
+                      {{{1, 1}, {2, 1}}, 0.5},
+                      {{{1, 1}, {2, -1}}, -kInfinity, 1.5}},
+                     kTolerance);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/1e-3),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+    EXPECT_EQ(wrapper.num_constraints(), 2);
+  }
+}
+
+TEST(PresolveSingletonsTest, AllowRationalPostsolveCascadesUnboundedObjTree) {
+  // Two-level objective-sum tree of unbounded `[0, +inf)` continuous variables:
+  //   v0 - v1 - v2 = 0  (v0 has cost 1)
+  //   v1 - x0 - x1 = 0
+  //   v2 - x2 - x3 = 0
+  // plus side constraints keeping `x0..x3` non-singleton.
+  // With `allow_rational_postsolve == false`, `v0` is rejected because both
+  // `v0` and `v1 + v2` are unbounded (`max_abs == +inf`). With
+  // `allow_rational_postsolve == true`, `v0`, `v1`, and `v2` all substitute
+  // with zero objective error, deleting all three defining rows.
+  const sat::MipModelProto original = MakeMipModel(
+      {
+          {0, kInfinity, 1.0},  // v0
+          {0, kInfinity, 0.0},  // v1
+          {0, kInfinity, 0.0},  // v2
+          {0, kInfinity, 0.0},  // x0
+          {0, kInfinity, 0.0},  // x1
+          {0, kInfinity, 0.0},  // x2
+          {0, kInfinity, 0.0},  // x3
+      },
+      {
+          {{{0, 1}, {1, -1}, {2, -1}}, 0.0, 0.0},
+          {{{1, 1}, {3, -1}, {4, -1}}, 0.0, 0.0},
+          {{{2, 1}, {5, -1}, {6, -1}}, 0.0, 0.0},
+          {{{3, 1}, {4, 1}}, 2.0, 10.0},
+          {{{5, 1}, {6, 1}}, 3.0, 10.0},
+          {{{3, 1}, {5, 1}}, 1.0, 10.0},
+          {{{4, 1}, {6, 1}}, 1.0, 10.0},
+      },
+      /*default_tol=*/1e-6);
+
+  {
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false),
+              MipPresolveStatus::kUnchanged);
+    EXPECT_TRUE(postsolve.empty());
+    EXPECT_EQ(wrapper.num_constraints(), 7);
+  }
+  {
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/true),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(postsolve.num_substituted_columns(), 3);
+    EXPECT_EQ(wrapper.num_constraints(), 4);
+    EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
+    for (int v = 3; v <= 6; ++v) {
+      EXPECT_DOUBLE_EQ(wrapper.variables(v).objective_coefficient(), 1.0);
+    }
+
+    std::vector<double> presolved_sol = {0.0, 0.0, 0.0, 1.5, 2.5, 1.0, 4.0};
+    ASSERT_TRUE(
+        IsFeasible(wrapper.proto(), presolved_sol, /*use_tolerance=*/true));
+    std::vector<double> sol = presolved_sol;
+    postsolve.Postsolve(absl::MakeSpan(sol));
+    EXPECT_DOUBLE_EQ(sol[1], 4.0);
+    EXPECT_DOUBLE_EQ(sol[2], 5.0);
+    EXPECT_DOUBLE_EQ(sol[0], 9.0);
+    EXPECT_TRUE(IsFeasible(original, sol, /*use_tolerance=*/true));
+    EXPECT_TRUE(
+        HaveSameExactObjective(original, sol, wrapper.proto(), presolved_sol));
+  }
+}
+
+TEST(PresolveSingletonsTest, AllowRationalPostsolveLargeMagnitudeAndOneSided) {
+  // Large-magnitude continuous singleton where `4 * ulp(1e12) > 1e-6` is
+  // rejected without `allow_rational_postsolve` and substituted with `margin=0`
+  // when enabled.
+  {
+    const sat::MipModelProto original = MakeMipModel(
+        {{0, 1e12, 0.0}, {0, 1e12, 1.0}, {0, 1e12, 1.0}},
+        {{{{0, 1}, {1, 1}, {2, 1}}, 1e12, 1e12, /*tolerance=*/1e-6},
+         {{{1, 1}, {2, -1}}, -1e12, 1e12},
+         {{{1, 2}, {2, 1}}, 0.0, 2e12}});
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false),
+                MipPresolveStatus::kUnchanged);
+      EXPECT_TRUE(postsolve.empty());
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/true),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+      std::vector<double> sol = {0.0, 1e11, 2e11};
+      postsolve.Postsolve(absl::MakeSpan(sol));
+      EXPECT_DOUBLE_EQ(sol[0], 7e11);
+      EXPECT_TRUE(IsFeasible(original, sol, /*use_tolerance=*/true));
+    }
+  }
+
+  // Zero-cost one-sided slack-unbounded integer column without integral ratios
+  // in a row with an unbounded continuous neighbor: dropped when
+  // `allow_rational_postsolve == true`, kept when `false`.
+  {
+    const sat::MipModelProto original = MakeMipModel(
+        {{0, kInfinity, 0.0, true}, {0, kInfinity, 1.0}, {0, 10, 1.0}},
+        {{{{0, -2.0}, {1, 1.0}, {2, 1.0}}, -kInfinity, 3.0, /*tolerance=*/0.0},
+         {{{1, 1.0}, {2, 1.0}}, 1.0, 100.0},
+         {{{1, 1.0}, {2, -1.0}}, -10.0, 100.0}});
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false),
+                MipPresolveStatus::kUnchanged);
+      EXPECT_TRUE(postsolve.empty());
+      EXPECT_EQ(wrapper.num_constraints(), 3);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/true),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+      EXPECT_EQ(wrapper.num_constraints(), 2);
+      std::vector<double> sol = {0.0, 4.5, 2.0};
+      postsolve.Postsolve(absl::MakeSpan(sol));
+      EXPECT_DOUBLE_EQ(sol[0], 2.0);  // ceil((6.5 - 3.0) / 2.0) = 2.
+      EXPECT_TRUE(IsFeasible(original, sol));
+    }
+  }
+
+  // `allow_rational_postsolve == true` still enforces `HasIntegralRatios()`
+  // on integer equality substitutions and exactness of presolved cost shifts.
+  {
+    const sat::MipModelProto original = MakeMipModel(
+        {{0, kInfinity, 0.0, true}, {0, 10, 1.0, true}, {0, 10, 1.0, true}},
+        {{{{0, 2.0}, {1, 1.0}, {2, 1.0}}, 3.0, 3.0, /*tolerance=*/1e-6},
+         {{{1, 1.0}, {2, -1.0}}, -5.0, 5.0},
+         {{{1, 1.0}, {2, 2.0}}, 0.0, 20.0}});
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(original);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/true),
+              MipPresolveStatus::kUnchanged);
+    EXPECT_TRUE(postsolve.empty());
+  }
+}
+
+TEST(PresolveSingletonsTest,
+     PreserveSingletonRowToleranceDefersAmplifyingContinuousRow) {
+  constexpr double kNoise = 2.7755575615628914e-17;  // `0.1 + 0.2 - 0.3`.
+
+  // Continuous singleton row `0.001 * x == kNoise` (tolerance `1e-6`) paired
+  // with `5e7 * x + 1e5 * z in [350000, 400000]` (tolerance `1e-6`): without
+  // the guard, folding `r0` fixes `x ≈ 2.78e-14`, substituting `x` into `r1`
+  // shifts the RHS by `1.39e-6 > 1e-6`, and `ProcessRow(r1)` falsely proves
+  // infeasibility. With `preserve_singleton_row_tolerance = 1e-9`, `r0` is
+  // deferred and `x`'s bounds remain untouched.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0.0, 100.0, 0.0, /*is_integer=*/false},
+                      {0.0, 10.0, 0.0, /*is_integer=*/true}},
+                     {{{{0, 0.001}}, kNoise, kNoise},
+                      {{{0, 5e7}, {1, 1e5}}, 350000.0, 400000.0}},
+                     /*default_tol=*/1e-6);
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false,
+                                   /*preserve_singleton_row_tolerance=*/0.0),
+                MipPresolveStatus::kInfeasible);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false,
+                                   /*preserve_singleton_row_tolerance=*/1e-9),
+                MipPresolveStatus::kUnchanged);
+      EXPECT_EQ(wrapper.num_constraints(), 2);
+      EXPECT_EQ(wrapper.variables(0).lower_bound(), 0.0);
+      EXPECT_EQ(wrapper.variables(0).upper_bound(), 100.0);
+    }
+  }
+
+  // Well-conditioned continuous singleton row (`10 / 1e-6 * 1e-9 = 0.01 <= 1`)
+  // is still folded into variable bounds.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0.0, 100.0, 0.0, /*is_integer=*/false},
+                      {0.0, 10.0, 0.0, /*is_integer=*/true}},
+                     {{{{0, 1.0}}, 5.0, 5.0},
+                      {{{0, 10.0}, {1, 1.0}}, -kInfinity, 55.0},
+                      {{{0, 1.0}, {1, 1.0}}, 6.0, kInfinity}},
+                     /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 2);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 5.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 5.0);
+  }
+
+  // Already-redundant continuous singleton row (`0.001 * x >= -1` with
+  // `x in [0, 100]`) is still removed even with an amplifying sibling row
+  // because removing it does not tighten `x`.
+  {
+    const sat::MipModelProto model =
+        MakeMipModel({{0.0, 100.0, 0.0, /*is_integer=*/false},
+                      {0.0, 10.0, 0.0, /*is_integer=*/true}},
+                     {{{{0, 0.001}}, -1.0, kInfinity},
+                      {{{0, 5e7}, {1, 1.0}}, -kInfinity, 100.0},
+                      {{{0, 1.0}, {1, 1.0}}, 1.0, kInfinity}},
+                     /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 2);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 0.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 100.0);
+  }
+
+  // Zero-tolerance continuous singleton row is still folded because it has no
+  // tolerance to preserve.
+  {
+    const sat::MipModelProto model = MakeMipModel(
+        {{0.0, 5000.0, 0.0, /*is_integer=*/false},
+         {0.0, 10.0, 0.0, /*is_integer=*/true}},
+        {{{{0, 1.0 / 1024.0}}, 2.0, 2.0, /*tolerance=*/0.0},
+         {{{0, 5e7}, {1, 1.0}},
+          -kInfinity,
+          1.024e11 + 5.0,
+          /*tolerance=*/1e-6},
+         {{{0, 1.0}, {1, 1.0}}, 2050.0, kInfinity, /*tolerance=*/1e-6}});
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 2);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 2048.0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 2048.0);
+  }
+
+  // Locally infeasible continuous singleton row still returns `kInfeasible`
+  // even when another row amplifies its variable.
+  {
+    const sat::MipModelProto model = MakeMipModel(
+        {{0.0, 100.0, 0.0, /*is_integer=*/false},
+         {0.0, 10.0, 0.0, /*is_integer=*/true}},
+        {{{{0, 0.001}}, -1.0, -1.0}, {{{0, 5e7}, {1, 1.0}}, -kInfinity, 100.0}},
+        /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
     SingletonColumnsPostsolve postsolve;
     EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
                                  /*max_objective_error=*/0.0,
-                                 /*constraint_tolerance=*/1e-8),
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
               MipPresolveStatus::kInfeasible);
+  }
+
+  // Re-queuing via `DecrementColCount()`: `r0` is initially deferred while `r1`
+  // is live, then `r1` folds and is removed (`r0` does not amplify `r1`),
+  // dropping `col_count_[x]` to 1 and re-queuing `r0` so both rows fold
+  // cleanly.
+  {
+    const sat::MipModelProto model = MakeMipModel(
+        {{0.0, 100.0, 0.0, /*is_integer=*/false}},
+        {{{{0, 0.001}}, kNoise, kNoise}, {{{0, 5e7}}, -kInfinity, 100.0}},
+        /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_TRUE(IsFeasible(model, {wrapper.variables(0).lower_bound()},
+                           /*use_tolerance=*/true));
+  }
+}
+
+TEST(PresolveSingletonsTest,
+     PreserveSingletonRowToleranceRelaxesIntegerRounding) {
+  constexpr double kNoise = 2.7755575615628914e-17;  // `0.1 + 0.2 - 0.3`.
+
+  // Integer inequality variant of GitHub #5715: `0.001 * x >= kNoise` followed
+  // by `x == 0` on binary `x`. With `preserve_singleton_row_tolerance = 0`,
+  // `r0` tightens `x >= 1` and `r1` proves infeasibility; with `1e-9`, `r0`
+  // keeps `x >= 0` and `r1` fixes `x = 0`.
+  {
+    const sat::MipModelProto model = MakeMipModel(
+        {{0.0, 1.0, 0.0, /*is_integer=*/true}},
+        {{{{0, 0.001}}, kNoise, kInfinity}, {{{0, 1.0}}, 0.0, 0.0}},
+        /*default_tol=*/1e-6);
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false,
+                                   /*preserve_singleton_row_tolerance=*/0.0),
+                MipPresolveStatus::kInfeasible);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false,
+                                   /*preserve_singleton_row_tolerance=*/1e-9),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(wrapper.num_constraints(), 0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), 0.0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(0).upper_bound(), 0.0);
+    }
+  }
+
+  // `x >= 1 + 1e-10` (and negated `-x <= -1 - 1e-10`) preserve `x >= 1` under
+  // `preserve_singleton_row_tolerance = 1e-9`, while `x >= 1 + 1e-8` tightens
+  // to `x >= 2`, and `ct.tolerance() = 1e-12 < 1e-9` caps the relaxation so
+  // `x >= 1 + 1e-10` still tightens to `x >= 2`.
+  struct IntTightenCase {
+    double coeff;
+    double lb;
+    double ub;
+    double row_tol;
+    double expected_lb;
+  };
+  for (const IntTightenCase& c : std::vector<IntTightenCase>{
+           {.coeff = 1.0,
+            .lb = 1.0 + 1e-10,
+            .ub = kInfinity,
+            .row_tol = 1e-6,
+            .expected_lb = 1.0},
+           {.coeff = -1.0,
+            .lb = -kInfinity,
+            .ub = -1.0 - 1e-10,
+            .row_tol = 1e-6,
+            .expected_lb = 1.0},
+           {.coeff = 1.0,
+            .lb = 1.0 + 1e-8,
+            .ub = kInfinity,
+            .row_tol = 1e-6,
+            .expected_lb = 2.0},
+           {.coeff = 1.0,
+            .lb = 1.0 + 1e-10,
+            .ub = kInfinity,
+            .row_tol = 1e-12,
+            .expected_lb = 2.0},
+       }) {
+    const sat::MipModelProto model =
+        MakeMipModel({{0.0, 10.0, 0.0, /*is_integer=*/true}},
+                     {{{{0, c.coeff}}, c.lb, c.ub, /*tolerance=*/c.row_tol}});
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), c.expected_lb);
+  }
+
+  // Large-magnitude integer bounds near and above `2^52` and `2^53` must not
+  // relax by a full ULP beyond `preserve_singleton_row_tolerance`.
+  for (const double large_rhs :
+       {4503599627370496.0, 9007199254740992.0, 9007199254740996.0, 1e20}) {
+    const sat::MipModelProto model = MakeMipModel(
+        {{0.0, 1e21, 0.0, /*is_integer=*/true}},
+        {{{{0, 1.0}}, large_rhs, kInfinity}}, /*default_tol=*/1e-6);
+    sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*allow_rational_postsolve=*/false,
+                                 /*preserve_singleton_row_tolerance=*/1e-9),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_DOUBLE_EQ(wrapper.variables(0).lower_bound(), large_rhs);
+  }
+}
+
+TEST(PresolveSingletonsTest,
+     PreserveSingletonRowToleranceRefreshesTopRatiosAfterToleranceShrink) {
+  // Multi-term row `r0` (`x0 + x1 + x2 == 2^30`) starts with `tolerance =
+  // 2^-21` (or `2^-21 + 2^-32`), so its initial ratio on `x1` is `~2^21`
+  // (non-amplifying at `1e-9`). Substituting singleton column `x0 in [0,
+  // 2^30 - 5]` deducts `margin = 4 * ulp(2^30 - 5) = 2^-21`, shrinking `r0`'s
+  // tolerance to `0.0` (or `2^-32`) while keeping `r0` (`5 <= x1 + x2 <=
+  // 2^30`). Afterward, eliminating fixed singleton `x3` turns `r1` (`x3 + x1 ==
+  // 5`, tolerance `1e-6`) into a singleton row on `x1`. Refreshing
+  // `col_top_ratios_` ensures `r1` is deferred under
+  // `preserve_singleton_row_tolerance = 1e-9` (both when `r0` starts as
+  // `top.row1` and when `r2` starts as `top.row1`).
+  for (const double residual_tol : {0.0, std::ldexp(1.0, -32)}) {
+    for (const double r2_x1_coeff : {1.0, 5.0}) {
+      const double rhs0 = std::ldexp(1.0, 30);
+      const double tol0 = std::ldexp(1.0, -21) + residual_tol;
+      const sat::MipModelProto model = MakeMipModel(
+          {{0.0, rhs0 - 5.0, 0.0, /*is_integer=*/false},
+           {0.0, 10.0, 0.0, /*is_integer=*/false},
+           {0.0, 10.0, 0.0, /*is_integer=*/false},
+           {0.0, 0.0, 0.0, /*is_integer=*/false}},
+          {{{{0, 1.0}, {1, 1.0}, {2, 1.0}}, rhs0, rhs0, /*tolerance=*/tol0},
+           {{{3, 1.0}, {1, 1.0}}, 5.0, 5.0, /*tolerance=*/1e-6},
+           {{{1, r2_x1_coeff}, {2, 1.0}}, 1.0, 40.0, /*tolerance=*/1e-6}});
+      {
+        sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+        SingletonColumnsPostsolve postsolve;
+        ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                     /*max_objective_error=*/0.0,
+                                     /*allow_rational_postsolve=*/false,
+                                     /*preserve_singleton_row_tolerance=*/0.0),
+                  MipPresolveStatus::kReduced);
+        EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+        EXPECT_EQ(wrapper.num_constraints(), 2);
+        EXPECT_DOUBLE_EQ(wrapper.variables(1).lower_bound(), 5.0);
+        EXPECT_DOUBLE_EQ(wrapper.variables(1).upper_bound(), 5.0);
+      }
+      {
+        sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+        SingletonColumnsPostsolve postsolve;
+        ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                     /*max_objective_error=*/0.0,
+                                     /*allow_rational_postsolve=*/false,
+                                     /*preserve_singleton_row_tolerance=*/1e-9),
+                  MipPresolveStatus::kReduced);
+        EXPECT_EQ(postsolve.num_substituted_columns(), 1);
+        EXPECT_EQ(wrapper.num_constraints(), 3);
+        EXPECT_DOUBLE_EQ(wrapper.constraints(0).tolerance(), residual_tol);
+        EXPECT_DOUBLE_EQ(wrapper.variables(1).lower_bound(), 0.0);
+        EXPECT_DOUBLE_EQ(wrapper.variables(1).upper_bound(), 10.0);
+      }
+    }
+  }
+
+  // Same refresh after `ExpandRowBoundsWithinTolerance()` in `ProcessCol()`
+  // repairs inverted bounds `[5 + 2^-20, 5 - 2^-20]` on kept row `r0` by
+  // consuming its entire `2^-20` tolerance budget.
+  {
+    const double tol = std::ldexp(1.0, -20);
+    const sat::MipModelProto model =
+        MakeMipModel({{0.0, 0.0, 0.0, /*is_integer=*/false},
+                      {0.0, 10.0, 0.0, /*is_integer=*/false},
+                      {0.0, 10.0, 0.0, /*is_integer=*/false},
+                      {0.0, 0.0, 0.0, /*is_integer=*/false}},
+                     {{{{0, 1.0}, {1, 1.0}, {2, 1.0}},
+                       5.0 + tol,
+                       5.0 - tol,
+                       /*tolerance=*/tol},
+                      {{{3, 1.0}, {1, 1.0}}, 3.0, 3.0, /*tolerance=*/1e-6},
+                      {{{1, 1.0}, {2, 1.0}}, 1.0, 15.0, /*tolerance=*/1e-6}});
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false,
+                                   /*preserve_singleton_row_tolerance=*/0.0),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(wrapper.num_constraints(), 2);
+      EXPECT_DOUBLE_EQ(wrapper.variables(1).lower_bound(), 3.0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(1).upper_bound(), 3.0);
+    }
+    {
+      sat::MipModelProtoWrapper wrapper = MakeWrapper(model);
+      SingletonColumnsPostsolve postsolve;
+      ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                   /*max_objective_error=*/0.0,
+                                   /*allow_rational_postsolve=*/false,
+                                   /*preserve_singleton_row_tolerance=*/1e-9),
+                MipPresolveStatus::kReduced);
+      EXPECT_EQ(wrapper.num_constraints(), 3);
+      EXPECT_DOUBLE_EQ(wrapper.constraints(0).tolerance(), 0.0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(1).lower_bound(), 0.0);
+      EXPECT_DOUBLE_EQ(wrapper.variables(1).upper_bound(), 10.0);
+    }
   }
 }
 

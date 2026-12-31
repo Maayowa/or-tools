@@ -393,6 +393,7 @@ class RoutingSearchParameters;
 
 // Include the files we want to wrap a first time.
 %{
+#include "ortools/constraint_solver/interval.h"
 #include "ortools/constraint_solver/search_stats.pb.h"
 #include "ortools/routing/enums.pb.h"
 #include "ortools/routing/ils.pb.h"
@@ -447,6 +448,23 @@ void CheckDimensionCumulIndex(
     const operations_research::routing::Dimension& dimension, int64_t index) {
   if (index < 0 || index >= static_cast<int64_t>(dimension.cumuls().size())) {
     throw std::out_of_range("index out of range");
+  }
+}
+
+void CheckVisitType(const operations_research::routing::Model& model,
+                    int type) {
+  if (type < 0 || type >= model.GetNumberOfVisitTypes()) {
+    throw std::out_of_range("visit type out of range");
+  }
+}
+
+void CheckModelIntVar(const operations_research::routing::Model& model,
+                      const operations_research::IntVar* var) {
+  if (var == nullptr) {
+    throw RoutingArgumentNullError("var must not be null");
+  }
+  if (var->solver() != model.solver()) {
+    throw std::invalid_argument("var does not belong to this model's solver");
   }
 }
 
@@ -509,6 +527,41 @@ void CheckAssignmentForCompaction(
           !assignment.Bound(start_transit_var)) {
         throw std::invalid_argument(
             "assignment contains an unbound dimension start transit variable");
+      }
+    }
+  }
+}
+
+void CheckAssignmentRoutesBound(
+    const operations_research::routing::Model& model,
+    const operations_research::Assignment& assignment) {
+  if (assignment.solver() != model.solver()) {
+    throw std::invalid_argument(
+        "assignment does not belong to this model's solver");
+  }
+  const int num_vehicles = model.vehicles();
+  const int model_size = model.Size();
+  const int num_indices = model_size + num_vehicles;
+  for (int vehicle = 0; vehicle < num_vehicles; ++vehicle) {
+    int64_t index = model.Start(vehicle);
+    int num_visited_indices = 0;
+    while (!model.IsEnd(index)) {
+      if (index < 0 || index >= model_size) {
+        throw std::invalid_argument(
+            "assignment contains out-of-range node index");
+      }
+      const operations_research::IntVar* const next_var = model.NextVar(index);
+      if (!assignment.Contains(next_var) || !assignment.Bound(next_var)) {
+        throw std::invalid_argument(
+            "assignment does not bind all route next variables");
+      }
+      index = assignment.Value(next_var);
+      if (index < 0 || index >= num_indices) {
+        throw std::invalid_argument(
+            "assignment contains out-of-range next node index");
+      }
+      if (++num_visited_indices > model_size) {
+        throw std::invalid_argument("assignment contains a cycle");
       }
     }
   }
@@ -880,7 +933,6 @@ using Domain = Google.OrTools.Util.Domain;
 %}
 %unignore Dimension::Dimension;
 %unignore Dimension::~Dimension;
-%unignore Dimension::AddNodePrecedence;
 %rename (BaseDimension) Dimension::base_dimension;
 %unignore Dimension::CumulVar;
 %rename (FixedTransits) Dimension::fixed_transits;
@@ -1011,6 +1063,12 @@ using Domain = Google.OrTools.Util.Domain;
     return monitor;
   }
 
+  private Assignment firstSolutionHint;
+  public void SetFirstSolutionHint(Assignment hint) {
+    SetFirstSolutionHintNative(hint);
+    firstSolutionHint = hint;
+  }
+
   private sealed class RouteConstraintOptionalCostCallback
       : RouteConstraintCallback {
     private readonly Func<long[], long?> routeEvaluator;
@@ -1089,8 +1147,6 @@ using Domain = Google.OrTools.Util.Domain;
 
 %unignore Model::Model;
 %unignore Model::~Model;
-%unignore Model::ActiveVar;
-%unignore Model::ActiveVehicleVar;
 %unignore Model::AddAtSolutionCallback;
 %unignore Model::AddConstantDimension;
 %unignore Model::AddConstantDimensionWithSlack;
@@ -1100,27 +1156,12 @@ using Domain = Google.OrTools.Util.Domain;
 %unignore Model::AddDimensionWithVehicleTransitAndCapacity;
 %unignore Model::AddDimensionWithVehicleTransits;
 %unignore Model::AddEnterSearchCallback;
-%unignore Model::AddHardTypeIncompatibility;
-%unignore Model::AddIntervalToAssignment;
 %unignore Model::AddMatrixDimension;
 %unignore Model::AddPickupAndDelivery;
-%unignore Model::AddResourceGroup;
 %unignore Model::AddRestoreDimensionValuesResetCallback;
-%unignore Model::AddSoftSameVehicleConstraint;
-%unignore Model::AddTemporalTypeIncompatibility;
-%unignore Model::AddToAssignment;
-%unignore Model::AddVariableMaximizedByFinalizer;
-%unignore Model::AddVariableMinimizedByFinalizer;
-%unignore Model::AddVariableTargetToFinalizer;
 %unignore Model::AddVectorDimension;
-%unignore Model::AddWeightedVariableMaximizedByFinalizer;
-%unignore Model::AddWeightedVariableMinimizedByFinalizer;
-%unignore Model::AddWeightedVariableTargetToFinalizer;
 %unignore Model::ApplyLocksToAllVehicles;
-%unignore Model::ArcIsMoreConstrainedThanArc;
-%unignore Model::AreRoutesInterdependent;
 %unignore Model::CancelSearch;
-%unignore Model::CheckIfAssignmentIsFeasible;
 %unignore Model::CloseModel;
 %unignore Model::CloseModelWithParameters;
 %unignore Model::ComputeLowerBound;
@@ -1138,8 +1179,6 @@ using Domain = Google.OrTools.Util.Domain;
 %unignore Model::GetDepot;
 %unignore Model::GetDimensionOrDie;
 %unignore Model::GetDimensions;
-%unignore Model::GetDimensionsWithGlobalCumulOptimizers;
-%unignore Model::GetDimensionsWithLocalCumulOptimizers;
 %unignore Model::GetDimensionsWithSoftOrSpanCosts;
 %unignore Model::GetFirstSolutionHint;
 %unignore Model::GetFixedCostOfVehicle;
@@ -1157,19 +1196,13 @@ using Domain = Google.OrTools.Util.Domain;
 %unignore Model::GetSubSolverStatistics;
 %unignore Model::GetUnaryDimensions;
 %unignore Model::GetVehicleClassesCount;
-%unignore Model::GetVisitType;
-%unignore Model::GetVisitTypePolicy;
 %unignore Model::HasDimension;
-%unignore Model::HasGlobalCumulOptimizer;
 %unignore Model::HasHardDisjunctions;
 %unignore Model::HasHardTypeIncompatibilities;
-%unignore Model::HasLocalCumulOptimizer;
 %unignore Model::HasSameVehicleTypeRequirements;
 %unignore Model::HasTemporalTypeIncompatibilities;
 %unignore Model::HasTemporalTypeRequirements;
 %unignore Model::HasTypeRegulations;
-%unignore Model::IgnoreDisjunctionsAlreadyForcedToZero;
-%unignore Model::InsertNodesInAssignmentWithParameters;
 %unignore Model::IsDelivery;
 %unignore Model::IsEnd;
 %unignore Model::IsMatchingModel;
@@ -1196,11 +1229,8 @@ using Domain = Google.OrTools.Util.Domain;
 %unignore Model::SetArcCostEvaluatorOfAllVehicles;
 %unignore Model::SetArcCostEvaluatorOfVehicle;
 %unignore Model::SetFirstSolutionEvaluator;
-%unignore Model::SetFirstSolutionHint;
 %unignore Model::SetFixedCostOfAllVehicles;
 %unignore Model::SetFixedCostOfVehicle;
-%unignore Model::SetMaximumNumberOfActiveVehicles;
-%unignore Model::SetPickupAndDeliveryPolicyOfAllVehicles;
 %unignore Model::SetPrimaryConstrainedDimension;
 %unignore Model::SetVisitType;
 %unignore Model::Size;
@@ -1470,6 +1500,18 @@ using Google.OrTools.ConstraintSolver;
 }
 
 %extend operations_research::routing::Dimension {
+  void AddNodePrecedence(int64_t first_node, int64_t second_node,
+                         int64_t offset) {
+    ::CheckModelNotClosed(*$self->model(), "AddNodePrecedence");
+    const int64_t size = $self->model()->Size();
+    if (first_node < 0 || first_node >= size) {
+      throw std::out_of_range("first_node out of range");
+    }
+    if (second_node < 0 || second_node >= size) {
+      throw std::out_of_range("second_node out of range");
+    }
+    $self->AddNodePrecedence(first_node, second_node, offset);
+  }
   operations_research::IntVar* FixedTransitVar(int64_t index) const {
     if (index < 0 ||
         index >= static_cast<int64_t>($self->fixed_transits().size())) {
@@ -1636,6 +1678,7 @@ using Google.OrTools.ConstraintSolver;
 
 %csmethodmodifiers operations_research::routing::Model::GetKNoDisjunctionInternal "private";
 %csmethodmodifiers operations_research::routing::Model::GetKNoDimensionInternal "private";
+%csmethodmodifiers operations_research::routing::Model::SetFirstSolutionHintNative "private";
 %newobject operations_research::routing::Model::GetPickupPosition;
 %newobject operations_research::routing::Model::GetDeliveryPosition;
 %extend operations_research::routing::Model {
@@ -1645,6 +1688,210 @@ using Google.OrTools.ConstraintSolver;
 
   static int GetKNoDimensionInternal() {
     return operations_research::routing::Model::kNoDimension.value();
+  }
+
+  operations_research::IntVar* ActiveVar(int64_t index) const {
+    if (index < 0 || index >= $self->Size()) {
+      throw std::out_of_range("index out of range");
+    }
+    return $self->ActiveVar(index);
+  }
+
+  operations_research::IntVar* ActiveVehicleVar(int vehicle) const {
+    ::CheckVehicleIndex(*$self, vehicle);
+    return $self->ActiveVehicleVar(vehicle);
+  }
+
+  void AddToAssignment(operations_research::IntVar* var) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddToAssignment(var);
+  }
+
+  void AddIntervalToAssignment(operations_research::IntervalVar* interval) {
+    if (interval == nullptr) {
+      throw ::RoutingArgumentNullError("interval must not be null");
+    }
+    if (interval->solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "interval does not belong to this model's solver");
+    }
+    $self->AddIntervalToAssignment(interval);
+  }
+
+  void AddVariableMaximizedByFinalizer(operations_research::IntVar* var) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddVariableMaximizedByFinalizer(var);
+  }
+
+  void AddVariableMinimizedByFinalizer(operations_research::IntVar* var) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddVariableMinimizedByFinalizer(var);
+  }
+
+  void AddVariableTargetToFinalizer(operations_research::IntVar* var,
+                                    int64_t target) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddVariableTargetToFinalizer(var, target);
+  }
+
+  void AddWeightedVariableMaximizedByFinalizer(operations_research::IntVar* var,
+                                               int64_t cost) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddWeightedVariableMaximizedByFinalizer(var, cost);
+  }
+
+  void AddWeightedVariableMinimizedByFinalizer(operations_research::IntVar* var,
+                                               int64_t cost) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddWeightedVariableMinimizedByFinalizer(var, cost);
+  }
+
+  void AddWeightedVariableTargetToFinalizer(operations_research::IntVar* var,
+                                            int64_t target, int64_t cost) {
+    ::CheckModelIntVar(*$self, var);
+    $self->AddWeightedVariableTargetToFinalizer(var, target, cost);
+  }
+
+  void AddSoftSameVehicleConstraint(const std::vector<int64_t>& indices,
+                                    int64_t cost) {
+    ::CheckModelNotClosed(*$self, "AddSoftSameVehicleConstraint");
+    for (const int64_t index : indices) {
+      ::CheckNodeIndex(*$self, index);
+    }
+    $self->AddSoftSameVehicleConstraint(indices, cost);
+  }
+
+  bool ArcIsMoreConstrainedThanArc(int64_t from, int64_t to1, int64_t to2) {
+    ::CheckModelClosed(*$self, "ArcIsMoreConstrainedThanArc");
+    if ($self->vehicles() == 0) {
+      throw ::RoutingInvalidOperationError("model has no vehicles");
+    }
+    ::CheckNodeIndex(*$self, from, "from");
+    ::CheckNodeIndex(*$self, to1, "to1");
+    ::CheckNodeIndex(*$self, to2, "to2");
+    if (!$self->IsEnd(to1) && to1 >= $self->Size()) {
+      throw std::out_of_range("to1 out of range");
+    }
+    if (!$self->IsEnd(to2) && to2 >= $self->Size()) {
+      throw std::out_of_range("to2 out of range");
+    }
+    return $self->ArcIsMoreConstrainedThanArc(from, to1, to2);
+  }
+
+  std::vector<const operations_research::routing::Dimension*>
+  GetDimensionsWithGlobalCumulOptimizers() const {
+    ::CheckModelClosed(*$self, "GetDimensionsWithGlobalCumulOptimizers");
+    return $self->GetDimensionsWithGlobalCumulOptimizers();
+  }
+
+  std::vector<const operations_research::routing::Dimension*>
+  GetDimensionsWithLocalCumulOptimizers() const {
+    ::CheckModelClosed(*$self, "GetDimensionsWithLocalCumulOptimizers");
+    return $self->GetDimensionsWithLocalCumulOptimizers();
+  }
+
+  bool HasGlobalCumulOptimizer(
+      const operations_research::routing::Dimension& dimension) const {
+    if (dimension.model() != $self) {
+      throw std::invalid_argument("dimension does not belong to this model");
+    }
+    return $self->HasGlobalCumulOptimizer(dimension);
+  }
+
+  bool HasLocalCumulOptimizer(
+      const operations_research::routing::Dimension& dimension) const {
+    if (dimension.model() != $self) {
+      throw std::invalid_argument("dimension does not belong to this model");
+    }
+    return $self->HasLocalCumulOptimizer(dimension);
+  }
+
+  void IgnoreDisjunctionsAlreadyForcedToZero() {
+    ::CheckModelNotClosed(*$self, "IgnoreDisjunctionsAlreadyForcedToZero");
+    $self->IgnoreDisjunctionsAlreadyForcedToZero();
+  }
+
+  const operations_research::Assignment* InsertNodesInAssignmentWithParameters(
+      const operations_research::Assignment& assignment,
+      const operations_research::routing::RoutingSearchParameters& parameters) {
+    if (assignment.solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "assignment does not belong to this model's solver");
+    }
+    const int num_vehicles = $self->vehicles();
+    const int model_size = $self->Size();
+    const int num_indices = model_size + num_vehicles;
+    std::vector<bool> visited(model_size, false);
+    for (int vehicle = 0; vehicle < num_vehicles; ++vehicle) {
+      int64_t current = $self->Start(vehicle);
+      while (!$self->IsEnd(current)) {
+        if (current < 0 || current >= model_size) {
+          throw std::invalid_argument(
+              "assignment contains out-of-range node index");
+        }
+        if (visited[current]) {
+          throw std::invalid_argument("assignment contains a cycle");
+        }
+        visited[current] = true;
+        const operations_research::IntVar* const next_var =
+            $self->NextVar(current);
+        if (!assignment.Contains(next_var)) {
+          break;
+        }
+        if (!assignment.Bound(next_var)) {
+          throw std::invalid_argument(
+              "assignment contains an unbound route next variable");
+        }
+        current = assignment.Value(next_var);
+        if (current < 0 || current >= num_indices) {
+          throw std::invalid_argument(
+              "assignment contains out-of-range next node index");
+        }
+      }
+    }
+    for (int i = 0; i < model_size; ++i) {
+      if (visited[i]) continue;
+      const operations_research::IntVar* const next_var = $self->NextVar(i);
+      if (!assignment.Contains(next_var)) continue;
+      if (!assignment.Bound(next_var)) {
+        throw std::invalid_argument(
+            "assignment contains an unbound next variable");
+      }
+      const int64_t next = assignment.Value(next_var);
+      if (next < 0 || next >= num_indices) {
+        throw std::invalid_argument(
+            "assignment contains out-of-range next node index");
+      }
+    }
+    return $self->InsertNodesInAssignmentWithParameters(assignment, parameters);
+  }
+
+  bool AreRoutesInterdependent(
+      const operations_research::routing::RoutingSearchParameters& parameters)
+      const {
+    ::CheckModelClosed(*$self, "AreRoutesInterdependent");
+    return $self->AreRoutesInterdependent(parameters);
+  }
+
+  bool CheckIfAssignmentIsFeasible(
+      const operations_research::Assignment& assignment,
+      bool call_at_solution_monitors) {
+    ::CheckModelClosed(*$self, "CheckIfAssignmentIsFeasible");
+    if (assignment.solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "assignment does not belong to this model's solver");
+    }
+    return $self->CheckIfAssignmentIsFeasible(assignment,
+                                              call_at_solution_monitors);
+  }
+
+  void SetFirstSolutionHintNative(
+      const operations_research::Assignment* hint) {
+    if (hint != nullptr && hint->solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "hint does not belong to this model's solver");
+    }
+    $self->SetFirstSolutionHint(hint);
   }
 
   bool CheckLimit(absl::Duration offset = absl::ZeroDuration()) {
@@ -1719,6 +1966,7 @@ using Google.OrTools.ConstraintSolver;
   void SetDisjunctionHardMaximum(
       operations_research::routing::DisjunctionIndex disj_index,
       int64_t max_cardinality) {
+    ::CheckModelNotClosed(*$self, "SetDisjunctionHardMaximum");
     ::CheckDisjunctionIndex(*$self, disj_index);
     const int64_t num_indices =
         static_cast<int64_t>($self->GetDisjunctionNodeIndices(disj_index).size());
@@ -1731,6 +1979,7 @@ using Google.OrTools.ConstraintSolver;
   void SetDisjunctionHardMinimum(
       operations_research::routing::DisjunctionIndex disj_index,
       int64_t min_cardinality) {
+    ::CheckModelNotClosed(*$self, "SetDisjunctionHardMinimum");
     ::CheckDisjunctionIndex(*$self, disj_index);
     const int64_t num_indices =
         static_cast<int64_t>($self->GetDisjunctionNodeIndices(disj_index).size());
@@ -1745,6 +1994,7 @@ using Google.OrTools.ConstraintSolver;
       int64_t soft_max_cardinality, int64_t penalty,
       operations_research::routing::Model::PenaltyCostBehavior
           penalty_cost_behavior) {
+    ::CheckModelNotClosed(*$self, "SetDisjunctionSoftMaximum");
     ::CheckDisjunctionIndex(*$self, disj_index);
     if (penalty < 0) {
       throw std::invalid_argument("penalty must be non-negative");
@@ -1763,6 +2013,7 @@ using Google.OrTools.ConstraintSolver;
       int64_t soft_min_cardinality, int64_t penalty,
       operations_research::routing::Model::PenaltyCostBehavior
           penalty_cost_behavior) {
+    ::CheckModelNotClosed(*$self, "SetDisjunctionSoftMinimum");
     ::CheckDisjunctionIndex(*$self, disj_index);
     if (penalty < 0) {
       throw std::invalid_argument("penalty must be non-negative");
@@ -1835,6 +2086,7 @@ using Google.OrTools.ConstraintSolver;
   void AddPickupAndDeliverySets(
       operations_research::routing::DisjunctionIndex pickup_disjunction,
       operations_research::routing::DisjunctionIndex delivery_disjunction) {
+    ::CheckModelNotClosed(*$self, "AddPickupAndDeliverySets");
     ::CheckDisjunctionIndex(*$self, pickup_disjunction);
     ::CheckDisjunctionIndex(*$self, delivery_disjunction);
     const absl::Span<const int64_t> pickups =
@@ -1871,8 +2123,18 @@ using Google.OrTools.ConstraintSolver;
   void SetPickupAndDeliveryPolicyOfVehicle(
       operations_research::routing::Model::PickupAndDeliveryPolicy policy,
       int vehicle) {
+    ::CheckModelNotClosed(*$self, "SetPickupAndDeliveryPolicyOfVehicle");
     ::CheckVehicleIndex(*$self, vehicle);
     $self->SetPickupAndDeliveryPolicyOfVehicle(policy, vehicle);
+  }
+
+  void SetPickupAndDeliveryPolicyOfAllVehicles(
+      operations_research::routing::Model::PickupAndDeliveryPolicy policy) {
+    ::CheckModelNotClosed(*$self, "SetPickupAndDeliveryPolicyOfAllVehicles");
+    if ($self->vehicles() == 0) {
+      throw ::RoutingInvalidOperationError("model has no vehicles");
+    }
+    $self->SetPickupAndDeliveryPolicyOfAllVehicles(policy);
   }
 
   operations_research::routing::Model::PickupAndDeliveryPolicy
@@ -1978,12 +2240,14 @@ using Google.OrTools.ConstraintSolver;
 
   operations_research::Assignment* CompactAssignment(
       const operations_research::Assignment& assignment) const {
+    ::CheckModelClosed(*$self, "CompactAssignment");
     ::CheckAssignmentForCompaction(*$self, assignment);
     return $self->CompactAssignment(assignment);
   }
 
   operations_research::Assignment* CompactAndCheckAssignment(
       const operations_research::Assignment& assignment) const {
+    ::CheckModelClosed(*$self, "CompactAndCheckAssignment");
     ::CheckAssignmentForCompaction(*$self, assignment);
     return $self->CompactAndCheckAssignment(assignment);
   }
@@ -2066,6 +2330,11 @@ using Google.OrTools.ConstraintSolver;
     return indices[0];
   }
 
+  operations_research::routing::Model::ResourceGroup* AddResourceGroup() {
+    ::CheckModelNotClosed(*$self, "AddResourceGroup");
+    return $self->AddResourceGroup();
+  }
+
   operations_research::routing::Model::ResourceGroup* GetResourceGroup(
       int rg_index) const {
     if (rg_index < 0 ||
@@ -2137,23 +2406,46 @@ using Google.OrTools.ConstraintSolver;
     return $self->GetFirstMatchingPickupDeliverySibling(node, is_match);
   }
 
+  int GetVisitType(int64_t index) const {
+    ::CheckNodeIndex(*$self, index);
+    return $self->GetVisitType(index);
+  }
+
+  operations_research::routing::Model::VisitTypePolicy GetVisitTypePolicy(
+      int64_t index) const {
+    ::CheckNodeIndex(*$self, index);
+    return $self->GetVisitTypePolicy(index);
+  }
+
   const std::vector<int>& GetSingleNodesOfType(int type) const {
     ::CheckModelClosed(*$self, "GetSingleNodesOfType");
-    if (type < 0 || type >= $self->GetNumberOfVisitTypes()) {
-      throw std::out_of_range("visit type out of range");
-    }
+    ::CheckVisitType(*$self, type);
     return $self->GetSingleNodesOfType(type);
   }
 
   const std::vector<int>& GetPairIndicesOfType(int type) const {
     ::CheckModelClosed(*$self, "GetPairIndicesOfType");
-    if (type < 0 || type >= $self->GetNumberOfVisitTypes()) {
-      throw std::out_of_range("visit type out of range");
-    }
+    ::CheckVisitType(*$self, type);
     return $self->GetPairIndicesOfType(type);
   }
 
+  void AddHardTypeIncompatibility(int type1, int type2) {
+    ::CheckModelNotClosed(*$self, "AddHardTypeIncompatibility");
+    ::CheckVisitType(*$self, type1);
+    ::CheckVisitType(*$self, type2);
+    $self->AddHardTypeIncompatibility(type1, type2);
+  }
+
+  void AddTemporalTypeIncompatibility(int type1, int type2) {
+    ::CheckModelNotClosed(*$self, "AddTemporalTypeIncompatibility");
+    ::CheckVisitType(*$self, type1);
+    ::CheckVisitType(*$self, type2);
+    $self->AddTemporalTypeIncompatibility(type1, type2);
+  }
+
   std::vector<int> GetHardTypeIncompatibilitiesOfType(int type) const {
+    ::CheckModelClosed(*$self, "GetHardTypeIncompatibilitiesOfType");
+    ::CheckVisitType(*$self, type);
     const absl::flat_hash_set<int>& types =
         $self->GetHardTypeIncompatibilitiesOfType(type);
     std::vector<int> result(types.begin(), types.end());
@@ -2162,6 +2454,8 @@ using Google.OrTools.ConstraintSolver;
   }
 
   std::vector<int> GetTemporalTypeIncompatibilitiesOfType(int type) const {
+    ::CheckModelClosed(*$self, "GetTemporalTypeIncompatibilitiesOfType");
+    ::CheckVisitType(*$self, type);
     const absl::flat_hash_set<int>& types =
         $self->GetTemporalTypeIncompatibilitiesOfType(type);
     std::vector<int> result(types.begin(), types.end());
@@ -2171,6 +2465,11 @@ using Google.OrTools.ConstraintSolver;
 
   void AddSameVehicleRequiredTypeAlternatives(
       int dependent_type, const std::vector<int>& required_type_alternatives) {
+    ::CheckModelNotClosed(*$self, "AddSameVehicleRequiredTypeAlternatives");
+    ::CheckVisitType(*$self, dependent_type);
+    for (const int required_type : required_type_alternatives) {
+      ::CheckVisitType(*$self, required_type);
+    }
     $self->AddSameVehicleRequiredTypeAlternatives(
         dependent_type,
         absl::flat_hash_set<int>(required_type_alternatives.begin(),
@@ -2179,6 +2478,11 @@ using Google.OrTools.ConstraintSolver;
 
   void AddRequiredTypeAlternativesWhenAddingType(
       int dependent_type, const std::vector<int>& required_type_alternatives) {
+    ::CheckModelNotClosed(*$self, "AddRequiredTypeAlternativesWhenAddingType");
+    ::CheckVisitType(*$self, dependent_type);
+    for (const int required_type : required_type_alternatives) {
+      ::CheckVisitType(*$self, required_type);
+    }
     $self->AddRequiredTypeAlternativesWhenAddingType(
         dependent_type,
         absl::flat_hash_set<int>(required_type_alternatives.begin(),
@@ -2187,6 +2491,11 @@ using Google.OrTools.ConstraintSolver;
 
   void AddRequiredTypeAlternativesWhenRemovingType(
       int dependent_type, const std::vector<int>& required_type_alternatives) {
+    ::CheckModelNotClosed(*$self, "AddRequiredTypeAlternativesWhenRemovingType");
+    ::CheckVisitType(*$self, dependent_type);
+    for (const int required_type : required_type_alternatives) {
+      ::CheckVisitType(*$self, required_type);
+    }
     $self->AddRequiredTypeAlternativesWhenRemovingType(
         dependent_type,
         absl::flat_hash_set<int>(required_type_alternatives.begin(),
@@ -2195,6 +2504,8 @@ using Google.OrTools.ConstraintSolver;
 
   std::vector<std::vector<int>> GetSameVehicleRequiredTypeAlternativesOfType(
       int type) const {
+    ::CheckModelClosed(*$self, "GetSameVehicleRequiredTypeAlternativesOfType");
+    ::CheckVisitType(*$self, type);
     const auto& sets = $self->GetSameVehicleRequiredTypeAlternativesOfType(type);
     std::vector<std::vector<int>> result;
     result.reserve(sets.size());
@@ -2208,6 +2519,8 @@ using Google.OrTools.ConstraintSolver;
 
   std::vector<std::vector<int>> GetRequiredTypeAlternativesWhenAddingType(
       int type) const {
+    ::CheckModelClosed(*$self, "GetRequiredTypeAlternativesWhenAddingType");
+    ::CheckVisitType(*$self, type);
     const auto& sets = $self->GetRequiredTypeAlternativesWhenAddingType(type);
     std::vector<std::vector<int>> result;
     result.reserve(sets.size());
@@ -2221,6 +2534,8 @@ using Google.OrTools.ConstraintSolver;
 
   std::vector<std::vector<int>> GetRequiredTypeAlternativesWhenRemovingType(
       int type) const {
+    ::CheckModelClosed(*$self, "GetRequiredTypeAlternativesWhenRemovingType");
+    ::CheckVisitType(*$self, type);
     const auto& sets = $self->GetRequiredTypeAlternativesWhenRemovingType(type);
     std::vector<std::vector<int>> result;
     result.reserve(sets.size());
@@ -2235,6 +2550,7 @@ using Google.OrTools.ConstraintSolver;
   void SetPathEnergyCostOfVehicle(const std::string& force,
                                   const std::string& distance,
                                   int64_t cost_per_unit, int vehicle) {
+    ::CheckModelNotClosed(*$self, "SetPathEnergyCostOfVehicle");
     ::CheckVehicleIndex(*$self, vehicle);
     if (cost_per_unit < 0) {
       throw std::invalid_argument("cost_per_unit must be non-negative");
@@ -2248,6 +2564,7 @@ using Google.OrTools.ConstraintSolver;
                                    int64_t cost_per_unit_below_threshold,
                                    int64_t cost_per_unit_above_threshold,
                                    int vehicle) {
+    ::CheckModelNotClosed(*$self, "SetPathEnergyCostsOfVehicle");
     ::CheckVehicleIndex(*$self, vehicle);
     if (threshold < 0 || cost_per_unit_below_threshold < 0 ||
         cost_per_unit_above_threshold < 0) {
@@ -2278,6 +2595,7 @@ using Google.OrTools.ConstraintSolver;
     if (route_evaluator == nullptr) {
       throw ::RoutingArgumentNullError("route_evaluator must not be null");
     }
+    ::CheckModelNotClosed(*$self, "AddRouteConstraint");
     $self->AddRouteConstraint(
         [route_evaluator](absl::Span<const int64_t> route)
         -> std::optional<int64_t> {
@@ -2290,8 +2608,14 @@ using Google.OrTools.ConstraintSolver;
   }
 
   void SetVehicleUsedWhenEmpty(bool is_used, int vehicle) {
+    ::CheckModelNotClosed(*$self, "SetVehicleUsedWhenEmpty");
     ::CheckVehicleIndex(*$self, vehicle);
     $self->SetVehicleUsedWhenEmpty(is_used, vehicle);
+  }
+
+  void SetMaximumNumberOfActiveVehicles(int max_active_vehicles) {
+    ::CheckModelNotClosed(*$self, "SetMaximumNumberOfActiveVehicles");
+    $self->SetMaximumNumberOfActiveVehicles(max_active_vehicles);
   }
 
   bool IsVehicleUsedWhenEmpty(int vehicle) const {
@@ -2408,6 +2732,7 @@ using Google.OrTools.ConstraintSolver;
     if (source_assignment == nullptr) {
       throw ::RoutingArgumentNullError("source_assignment must not be null");
     }
+    ::CheckModelClosed(*$self, "SetAssignmentFromOtherModelAssignment");
     if (target_assignment->solver() != $self->solver()) {
       throw std::invalid_argument(
           "target_assignment does not belong to target model's solver");
@@ -2450,6 +2775,10 @@ using Google.OrTools.ConstraintSolver;
       const operations_research::Assignment* assignment,
       const operations_research::routing::RoutingSearchParameters&
           search_parameters) {
+    if (assignment != nullptr && assignment->solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "assignment does not belong to this model's solver");
+    }
     return $self->SolveFromAssignmentWithParameters(
         assignment, search_parameters, nullptr);
   }
@@ -2458,6 +2787,13 @@ using Google.OrTools.ConstraintSolver;
       const std::vector<const operations_research::Assignment*>& assignments,
       const operations_research::routing::RoutingSearchParameters&
           search_parameters) {
+    for (const operations_research::Assignment* const assignment :
+         assignments) {
+      if (assignment != nullptr && assignment->solver() != $self->solver()) {
+        throw std::invalid_argument(
+            "assignment does not belong to this model's solver");
+      }
+    }
     return $self->SolveFromAssignmentsWithParameters(
         assignments, search_parameters, nullptr);
   }
@@ -2467,12 +2803,18 @@ using Google.OrTools.ConstraintSolver;
       const operations_research::routing::RoutingSearchParameters&
           search_parameters,
       bool check_solution_in_cp) {
+    if (assignment != nullptr && assignment->solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "assignment does not belong to this model's solver");
+    }
     return $self->FastSolveFromAssignmentWithParameters(
         assignment, search_parameters, check_solution_in_cp, nullptr);
   }
 
   std::vector<std::vector<int64_t>> AssignmentToRoutes(
       const operations_research::Assignment& assignment) const {
+    ::CheckModelClosed(*$self, "AssignmentToRoutes");
+    ::CheckAssignmentRoutesBound(*$self, assignment);
     std::vector<std::vector<int64_t>> routes;
     $self->AssignmentToRoutes(assignment, &routes);
     return routes;
@@ -2481,6 +2823,10 @@ using Google.OrTools.ConstraintSolver;
   std::vector<std::vector<int64_t>> GetRoutesFromAssignment(
       const operations_research::Assignment& assignment) {
     ::CheckModelClosed(*$self, "GetRoutesFromAssignment");
+    if (assignment.solver() != $self->solver()) {
+      throw std::invalid_argument(
+          "assignment does not belong to this model's solver");
+    }
     const int num_vehicles = $self->vehicles();
     const int model_size = $self->Size();
     const int num_indices = model_size + num_vehicles;
@@ -2640,10 +2986,26 @@ bool SolveModelWithSatChecked(
   if (solution->solver() != model->solver()) {
     throw std::invalid_argument("solution does not belong to model's solver");
   }
-  if (initial_solution != nullptr &&
-      initial_solution->solver() != model->solver()) {
-    throw std::invalid_argument(
-        "initial_solution does not belong to model's solver");
+  if (initial_solution != nullptr) {
+    if (initial_solution->solver() != model->solver()) {
+      throw std::invalid_argument(
+          "initial_solution does not belong to model's solver");
+    }
+    const int num_nodes = static_cast<int>(model->Nexts().size());
+    const int num_indices = model->Size() + model->vehicles();
+    for (int tail = 0; tail < num_nodes; ++tail) {
+      const operations_research::IntVar* const next_var = model->NextVar(tail);
+      if (!initial_solution->Contains(next_var) ||
+          !initial_solution->Bound(next_var)) {
+        throw std::invalid_argument(
+            "initial_solution does not bind all next variables");
+      }
+      const int64_t head = initial_solution->Value(next_var);
+      if (head < 0 || head >= num_indices) {
+        throw std::invalid_argument(
+            "initial_solution contains out-of-range next node index");
+      }
+    }
   }
   return operations_research::routing::SolveModelWithSat(
       model, search_stats, search_parameters, initial_solution, solution);

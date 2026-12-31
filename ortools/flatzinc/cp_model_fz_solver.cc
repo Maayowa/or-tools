@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1244,7 +1245,7 @@ void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
     const fz::Constraint& fz_ct, ConstraintProto* ct) {
   const std::vector<int64_t>& coeffs = fz_ct.arguments[0].values;
   const std::vector<int> vars = LookupVars(fz_ct.arguments[1]);
-  const int rhs = fz_ct.arguments[2].Value();
+  const int64_t rhs = fz_ct.arguments[2].Value();
   CHECK_EQ(coeffs.back(), -1);
   for (const int var : vars) {
     LinearExpressionProto* expr = ct->mutable_table()->add_exprs();
@@ -1460,20 +1461,22 @@ void CpModelProtoWithMapping::SetCardConstraint(const fz::Constraint& fz_ct,
 void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct,
                                               ConstraintProto* ct) {
   DCHECK_GE(fz_ct.arguments.size(), 2);
-  auto* arg = ct->mutable_linear();
-  arg->add_vars(LookupVar(fz_ct.arguments[0]));
-  arg->add_coeffs(1);
+  Domain domain;
   if (fz_ct.arguments[1].type == fz::Argument::INT_LIST) {
-    FillDomainInProto(Domain::FromValues(std::vector<int64_t>{
-                          fz_ct.arguments[1].values.begin(),
-                          fz_ct.arguments[1].values.end()}),
-                      arg);
+    domain = Domain::FromValues(fz_ct.arguments[1].values);
   } else if (fz_ct.arguments[1].type == fz::Argument::INT_INTERVAL) {
-    FillDomainInProto(fz_ct.arguments[1].values[0],
-                      fz_ct.arguments[1].values[1], arg);
+    domain = Domain(fz_ct.arguments[1].values[0], fz_ct.arguments[1].values[1]);
   } else {
     LOG(FATAL) << "Wrong format";
   }
+  if (domain.IsEmpty()) {
+    ct->mutable_bool_or();
+    return;
+  }
+  auto* const arg = ct->mutable_linear();
+  arg->add_vars(LookupVar(fz_ct.arguments[0]));
+  arg->add_coeffs(1);
+  FillDomainInProto(domain, arg);
 }
 
 void CpModelProtoWithMapping::SetInNegatedConstraint(
@@ -2241,7 +2244,7 @@ void CpModelProtoWithMapping::OrToolsCumulativeOpt(const fz::Constraint& fz_ct,
       LookupVarsOrValues(fz_ct.arguments[3]);
 
   auto* arg = ct->mutable_cumulative();
-  if (fz_ct.arguments[3].HasOneValue()) {
+  if (fz_ct.arguments[4].HasOneValue()) {
     arg->mutable_capacity()->set_offset(fz_ct.arguments[4].Value());
   } else {
     arg->mutable_capacity()->add_vars(LookupVar(fz_ct.arguments[4]));
@@ -2736,15 +2739,18 @@ void CpModelProtoWithMapping::ArraySetElementConstraint(
     const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 3);
   const int index = LookupVar(fz_ct.arguments[0]);
-  const Domain index_domain = ReadDomainFromProto(proto.variables(index));
+  const int64_t array_size = fz_ct.arguments[1].domains.size();
+  const Domain full_index_domain = ReadDomainFromProto(proto.variables(index));
+  const Domain index_domain =
+      full_index_domain.IntersectionWith({1, array_size});
   const std::shared_ptr<SetVariable> target_var =
       LookupSetVar(fz_ct.arguments[2]);
   const absl::flat_hash_set<int64_t> target_values(
       target_var->sorted_values.begin(), target_var->sorted_values.end());
   absl::flat_hash_map<int64_t, std::vector<int64_t>> value_to_supports;
-  const int64_t min_index = index_domain.Min();
+  std::vector<int64_t> valid_indices;
   for (const int64_t value : index_domain.Values()) {
-    const int64_t offset = value - min_index;
+    const int64_t offset = value - 1;
     bool index_is_valid = true;
     const fz::Domain& set_domain = fz_ct.arguments[1].domains[offset];
     if (set_domain.is_interval) {
@@ -2772,6 +2778,16 @@ void CpModelProtoWithMapping::ArraySetElementConstraint(
         value_to_supports[v].push_back(value);
       }
     }
+    valid_indices.push_back(value);
+  }
+
+  if (valid_indices.empty()) {
+    proto.add_constraints()->mutable_bool_or();
+    return;
+  }
+  const Domain valid_domain = Domain::FromValues(valid_indices);
+  if (valid_domain != full_index_domain) {
+    AddLinearConstraint({}, valid_domain, {{index, 1}});
   }
 
   for (int i = 0; i < target_var->sorted_values.size(); ++i) {
@@ -2781,7 +2797,7 @@ void CpModelProtoWithMapping::ArraySetElementConstraint(
     if (it == value_to_supports.end()) {
       proto.add_constraints()->mutable_bool_and()->add_literals(
           NegatedRef(target_literal));
-    } else if (it->second.size() == index_domain.Size()) {
+    } else if (it->second.size() == valid_indices.size()) {
       proto.add_constraints()->mutable_bool_and()->add_literals(target_literal);
     } else {
       const Domain true_indices = Domain::FromValues(it->second);
@@ -2796,8 +2812,13 @@ void CpModelProtoWithMapping::ArrayVarSetElementConstraint(
     const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 3);
   const int index = LookupVar(fz_ct.arguments[0]);
-  const Domain index_domain = ReadDomainFromProto(proto.variables(index));
-  const int64_t min_index = index_domain.Min();
+  const int64_t array_size = fz_ct.arguments[1].Size();
+  const Domain index_domain = ReadDomainFromProto(proto.variables(index))
+                                  .IntersectionWith({1, array_size});
+  if (index_domain.IsEmpty()) {
+    proto.add_constraints()->mutable_bool_or();
+    return;
+  }
 
   const std::shared_ptr<SetVariable> target_var =
       LookupSetVar(fz_ct.arguments[2]);
@@ -2814,7 +2835,7 @@ void CpModelProtoWithMapping::ArrayVarSetElementConstraint(
     exactly_one->add_literals(index_literal);
 
     std::shared_ptr<SetVariable> set_var =
-        LookupSetVarAt(fz_ct.arguments[1], value - min_index);
+        LookupSetVarAt(fz_ct.arguments[1], value - 1);
     absl::btree_map<int64_t, int> set_values_to_literals;
     for (int i = 0; i < set_var->sorted_values.size(); ++i) {
       set_values_to_literals[set_var->sorted_values[i]] =
@@ -2957,35 +2978,97 @@ void CpModelProtoWithMapping::FznDisjointConstraint(
 
 void CpModelProtoWithMapping::FznPartitionSetConstraint(
     const fz::Constraint& fz_ct) {
-  DCHECK_GE(fz_ct.arguments.size(), 2);
-  const int num_vars = fz_ct.arguments[0].Size();
-  if (num_vars == 0) return;
+  CHECK_GE(fz_ct.arguments.size(), 2);
+  const fz::Argument& sets_arg = fz_ct.arguments[0];
+  CHECK(sets_arg.type == fz::Argument::VAR_REF_ARRAY ||
+        sets_arg.type == fz::Argument::DOMAIN_LIST ||
+        sets_arg.type == fz::Argument::VOID_ARGUMENT ||
+        (sets_arg.type == fz::Argument::INT_LIST && sets_arg.values.empty()));
+  const int num_vars = sets_arg.Size();
 
-  absl::flat_hash_set<int64_t> universe;
-  if (fz_ct.arguments[1].type == fz::Argument::INT_INTERVAL) {
-    for (int64_t v = fz_ct.arguments[1].values[0];
-         v <= fz_ct.arguments[1].values[1]; ++v) {
-      universe.insert(v);
+  const fz::Argument& universe_arg = fz_ct.arguments[1];
+  const bool is_interval = (universe_arg.type == fz::Argument::INT_INTERVAL);
+  int64_t interval_lb = 0;
+  int64_t interval_ub = -1;
+  bool full_int64_range = false;
+  uint64_t universe_size = 0;
+  absl::flat_hash_set<int64_t> universe_set;
+  if (is_interval) {
+    CHECK_EQ(universe_arg.values.size(), 2);
+    interval_lb = universe_arg.values[0];
+    interval_ub = universe_arg.values[1];
+    if (interval_lb <= interval_ub) {
+      const uint64_t diff = static_cast<uint64_t>(interval_ub) -
+                            static_cast<uint64_t>(interval_lb);
+      if (diff == std::numeric_limits<uint64_t>::max()) {
+        full_int64_range = true;
+      } else {
+        universe_size = diff + 1;
+      }
     }
   } else {
-    CHECK_EQ(fz_ct.arguments[1].type, fz::Argument::INT_LIST);
-    universe = absl::flat_hash_set<int64_t>(fz_ct.arguments[1].values.begin(),
-                                            fz_ct.arguments[1].values.end());
+    CHECK_EQ(universe_arg.type, fz::Argument::INT_LIST);
+    universe_set = absl::flat_hash_set<int64_t>(universe_arg.values.begin(),
+                                                universe_arg.values.end());
+    universe_size = universe_set.size();
   }
+
+  if (sets_arg.type == fz::Argument::DOMAIN_LIST) {
+    const Domain universe_domain =
+        is_interval
+            ? (interval_lb <= interval_ub ? Domain(interval_lb, interval_ub)
+                                          : Domain())
+            : Domain::FromValues(universe_arg.values);
+    Domain covered;
+    for (const fz::Domain& fz_domain : sets_arg.domains) {
+      Domain set_domain;
+      if (fz_domain.is_interval) {
+        if (fz_domain.values.empty()) {
+          set_domain = Domain::AllValues();
+        } else {
+          CHECK_EQ(fz_domain.values.size(), 2);
+          if (fz_domain.values[0] <= fz_domain.values[1]) {
+            set_domain = Domain(fz_domain.values[0], fz_domain.values[1]);
+          }
+        }
+      } else {
+        set_domain = Domain::FromValues(fz_domain.values);
+      }
+      if (!covered.IntersectionWith(set_domain).IsEmpty()) {
+        proto.add_constraints()->mutable_bool_or();
+        return;
+      }
+      covered = covered.UnionWith(set_domain);
+    }
+    if (covered != universe_domain) {
+      proto.add_constraints()->mutable_bool_or();
+    }
+    return;
+  }
+
+  auto in_universe = [&](int64_t value) {
+    return is_interval ? (value >= interval_lb && value <= interval_ub)
+                       : universe_set.contains(value);
+  };
 
   absl::btree_map<int64_t, std::vector<int>> value_to_candidates;
   for (int i = 0; i < num_vars; ++i) {
-    const std::shared_ptr<SetVariable> set_var =
-        LookupSetVarAt(fz_ct.arguments[0], i);
+    const std::shared_ptr<SetVariable> set_var = LookupSetVarAt(sets_arg, i);
     for (int j = 0; j < set_var->sorted_values.size(); ++j) {
       const int64_t value = set_var->sorted_values[j];
       const int literal = set_var->var_indices[j];
-      if (!universe.contains(value)) {
+      if (!in_universe(value)) {
         AddImplication({}, NegatedRef(literal));
       } else {
         value_to_candidates[value].push_back(literal);
       }
     }
+  }
+  if (full_int64_range || value_to_candidates.size() != universe_size) {
+    // At least one element of `universe` is outside the upper bound of every
+    // set variable, so no valid partition exists.
+    proto.add_constraints()->mutable_bool_or();
+    return;
   }
   for (const auto& [value, candidates] : value_to_candidates) {
     BoolArgumentProto* ex1 = proto.add_constraints()->mutable_exactly_one();
@@ -3027,11 +3110,18 @@ void CpModelProtoWithMapping::SetCardConstraint(const fz::Constraint& fz_ct) {
 void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 2);
   const VarOrValue var_or_value = LookupVarOrValue(fz_ct.arguments[0]);
-  std::shared_ptr<SetVariable> set_var = LookupSetVar(fz_ct.arguments[1]);
+  const std::shared_ptr<const SetVariable> set_var =
+      LookupSetVar(fz_ct.arguments[1]);
+  if (set_var->sorted_values.empty()) {
+    proto.add_constraints()->mutable_bool_or();
+    return;
+  }
   if (var_or_value.var == kNoVar) {
     const int index = set_var->find_value_index(var_or_value.value);
-    // TODO(user): Improve behavior and reporting when failing.
-    CHECK_NE(index, -1);
+    if (index == -1) {
+      proto.add_constraints()->mutable_bool_or();
+      return;
+    }
     AddImplication({}, set_var->var_indices[index]);
   } else if (set_var->fixed_card.has_value() &&
              set_var->fixed_card.value() == 1) {
@@ -3085,9 +3175,14 @@ void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct) {
 
 void CpModelProtoWithMapping::SetInReifConstraint(const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 3);
-  VarOrValue var_or_value = LookupVarOrValue(fz_ct.arguments[0]);
-  std::shared_ptr<const SetVariable> set_var = LookupSetVar(fz_ct.arguments[1]);
+  const VarOrValue var_or_value = LookupVarOrValue(fz_ct.arguments[0]);
+  const std::shared_ptr<const SetVariable> set_var =
+      LookupSetVar(fz_ct.arguments[1]);
   const int enforcement_literal = LookupVar(fz_ct.arguments[2]);
+  if (set_var->sorted_values.empty()) {
+    AddImplication({}, NegatedRef(enforcement_literal));
+    return;
+  }
   if (var_or_value.var == kNoVar) {
     const int index = set_var->find_value_index(var_or_value.value);
     if (index == -1) {
@@ -3991,6 +4086,18 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
 
       // Fill values.
       if (fz_var->domain.is_interval) {
+        if (fz_var->domain.values.empty()) {
+          const std::string error = absl::StrCat(
+              "Unbounded set variable '", fz_var->name, "' is not supported.");
+          SOLVER_LOG(logger, "Model invalid: ", error);
+          if (p.minizinc_io_mode && solution_logger != nullptr) {
+            SOLVER_LOG(solution_logger, "=====MODEL INVALID=====");
+          }
+          CpSolverResponse response;
+          response.set_status(CpSolverStatus::MODEL_INVALID);
+          response.set_solution_info(error);
+          return response;
+        }
         set_var->sorted_values.reserve(fz_var->domain.values[1] -
                                        fz_var->domain.values[0] + 1);
         for (int64_t value = fz_var->domain.values[0];
@@ -4052,7 +4159,8 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
   // Second pass: translate the constraints.
   for (fz::Constraint* fz_ct : fz_model.constraints()) {
     if (fz_ct == nullptr || !fz_ct->active) continue;
-    if (m.ConstraintContainsSetVariables(*fz_ct)) {
+    if (m.ConstraintContainsSetVariables(*fz_ct) ||
+        fz_ct->type == "fzn_partition_set") {
       m.ExtractSetConstraint(*fz_ct);
     } else {
       if (absl::EndsWith(fz_ct->type, "_reif") ||

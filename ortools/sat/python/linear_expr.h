@@ -185,7 +185,7 @@ class FloatExprVisitor {
   void ProcessAll();
   double Process(std::vector<std::shared_ptr<IntVar>>* vars,
                  std::vector<double>* coeffs);
-  double Evaluate(const CpSolverResponse& solution);
+  bool Evaluate(const CpSolverResponse& solution, double* value);
 
  private:
   std::vector<std::pair<std::shared_ptr<LinearExpr>, double>> to_process_;
@@ -213,6 +213,7 @@ class FloatWeightedSum : public LinearExpr {
                    std::vector<double> coeffs,
                    std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs,
                    double offset, bool is_canonical);
+  ~FloatWeightedSum() override;
 
   ExprKind kind() const override { return ExprKind::kFloatWeightedSum; }
   bool IsFloatType() const override { return true; }
@@ -270,13 +271,15 @@ class FloatWeightedSum : public LinearExpr {
 /// A visitor class to process an integer linear expression.
 class IntExprVisitor {
  public:
+  enum class EvalStatus { kOk, kNotAnIntegerExpr, kIndexOutOfRange };
+
   void AddToProcess(const std::shared_ptr<LinearExpr>& expr, int64_t coeff);
   void AddConstant(int64_t constant);
   void AddVarCoeff(const std::shared_ptr<IntVar>& var, int64_t coeff);
   bool ProcessAll();
   bool Process(std::vector<std::shared_ptr<IntVar>>* vars,
                std::vector<int64_t>* coeffs, int64_t* offset);
-  bool Evaluate(const CpSolverResponse& solution, int64_t* value);
+  EvalStatus Evaluate(const CpSolverResponse& solution, int64_t* value);
 
  private:
   std::vector<std::pair<std::shared_ptr<LinearExpr>, int64_t>> to_process_;
@@ -295,6 +298,7 @@ class IntExprVisitor {
 class IntWeightedSum : public LinearExpr {
  public:
   IntWeightedSum() = default;
+  ~IntWeightedSum() override;
   /// Builds a flattened integer linear expression from the given
   /// expression.
   explicit IntWeightedSum(const std::shared_ptr<LinearExpr>& expr);
@@ -368,7 +372,7 @@ class IntWeightedSum : public LinearExpr {
 class FloatAffine : public LinearExpr {
  public:
   FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff, double offset);
-  ~FloatAffine() override = default;
+  ~FloatAffine() override;
 
   ExprKind kind() const override { return ExprKind::kFloatAffine; }
   bool IsFloatType() const override { return true; }
@@ -399,7 +403,7 @@ class FloatAffine : public LinearExpr {
 class IntAffine : public LinearExpr {
  public:
   IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff, int64_t offset);
-  ~IntAffine() override = default;
+  ~IntAffine() override;
 
   ExprKind kind() const override { return ExprKind::kIntAffine; }
   bool VisitAsInt(IntExprVisitor& lin, int64_t c) override;
