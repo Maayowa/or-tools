@@ -43,11 +43,12 @@ Example use to model the optimization problem:
 """
 
 import math
-from typing import Iterator, Optional, Tuple, Union
+from typing import Iterator, Optional, Tuple, Union, Sequence
 
 # typing.Self is only in python 3.11+, for OR-tools supports down to 3.8.
 from typing_extensions import Self
 
+import numpy as np
 from ortools.math_opt import model_pb2, model_update_pb2
 from ortools.math_opt.elemental.python import cpp_elemental, enums
 from ortools.math_opt.python import from_model, indicator_constraints
@@ -195,6 +196,67 @@ class Model:
         result.upper_bound = ub
         result.integer = is_integer
         return result
+
+    
+    def add_variables(
+            self,
+            *,
+            nvars: int,
+            lb: Union[float, Sequence[float]] = -math.inf,
+            ub: Union[float, Sequence[float]]  = math.inf,
+            is_integer: Union[bool, Sequence[bool]] = False,
+            names: Optional[Sequence[str]] = None,
+        ) -> list[variables_mod.Variable]:
+            """Adds a decision variable to the optimization model.
+    
+            Args:
+              nvars: Number of variables. 
+              lb: The new variable must take at least this value (a lower bound). 
+                One single broadcasted variable or one per variable (nvars).
+              ub: The new variable must be at most this value (an upper bound). 
+                One single broadcasted variable or one per variable (nvars).
+              is_integer: Indicates if the variable can only take integer values
+                (otherwise, the variable can take any continuous value).
+              names: For debugging purposes only, one per variable (nvars).
+    
+            Returns:
+              An ordered reference to the new decision variables.
+            Raises:
+            ValueError: For negative nvars or inputs with lengths inconsistent w nvars.
+
+            """
+
+            if nvars < 0:
+                raise ValueError(f"nvars must be non-negative, got {nvars}")
+            
+            try:
+                lb_arr = np.broadcast_to(np.asarray(lb, dtype=np.float64), (nvars,))
+                ub_arr = np.broadcast_to(np.asarray(ub, dtype=np.float64), (nvars,))
+                int_arr = np.broadcast_to(np.asarray(is_integer, dtype=np.bool_), (nvars,))
+            except ValueError as e:
+                raise ValueError(
+                    f"lb, ub and is_integer must be scalars or have length nvars={nvars}"
+                ) from e
+
+            if names is not None:
+                if len(names) != nvars:
+                    raise ValueError(
+                        f"len(names)={len(names)} must equal nvars={nvars}"
+                        )
+                var_ids = self._elemental.add_named_elements(enums.ElementType.VARIABLE,
+                                                              np.array(names, dtype = "str")) # Force names to str
+
+            else:
+                var_ids = self._elemental.add_elements(enums.ElementType.VARIABLE, nvars)
+
+            keys = var_ids.reshape(-1, 1)  # set_attrs uses shape (n, k)
+            self._elemental.set_attrs(enums.DoubleAttr1.VARIABLE_LOWER_BOUND, keys, lb_arr)
+            self._elemental.set_attrs(enums.DoubleAttr1.VARIABLE_UPPER_BOUND, keys, ub_arr)
+            self._elemental.set_attrs(enums.BoolAttr1.VARIABLE_INTEGER, keys, int_arr)
+            
+            return [variables_mod.Variable(self._elemental, variable_id) 
+                    for variable_id in var_ids.tolist()]
+    
 
     def add_integer_variable(
         self, *, lb: float = -math.inf, ub: float = math.inf, name: str = ""
